@@ -1,0 +1,1707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GajaAlert — Wildlife Early-Warning Telemetry Console</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.4/socket.io.min.js"></script>
+<style>
+:root {
+  --bg-canvas: #090b0f;
+  --bg-surface: #10141c;
+  --bg-surface-2: #151a24;
+  --bg-well: #0b0e14;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --emerald: #10b981;
+  --emerald-dim: rgba(16, 185, 129, 0.14);
+  --amber: #f59e0b;
+  --amber-dim: rgba(245, 158, 11, 0.14);
+  --red: #ef4444;
+  --red-dim: rgba(239, 68, 68, 0.15);
+  --sky: #38bdf8;
+  --sky-dim: rgba(56, 189, 248, 0.14);
+  --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+}
+ 
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.tabular { font-variant-numeric: tabular-nums; }
+ 
+/* ── TOP COMMAND BAR ── */
+.topbar {
+  position: sticky; top: 0; z-index: 40;
+  height: 56px;
+  padding: 0 20px;
+  background: rgba(16, 20, 28, 0.92);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+}
+.brand { display: flex; align-items: center; gap: 12px; min-width: 240px; }
+.brand-mark {
+  width: 34px; height: 34px; border-radius: 8px;
+  background: linear-gradient(135deg, rgba(16,185,129,0.18), rgba(56,189,248,0.12));
+  border: 1px solid rgba(16,185,129,0.35);
+  display: grid; place-items: center; color: var(--emerald);
+}
+.brand-title { font-size: 14px; font-weight: 700; letter-spacing: 0.08em; color: var(--text-primary); }
+.brand-sub { font-size: 10px; letter-spacing: 0.06em; color: var(--text-muted); text-transform: uppercase; }
+ 
+.topbar-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.segmented {
+  display: inline-flex; padding: 3px; border-radius: 8px;
+  background: var(--bg-well); border: 1px solid var(--border-subtle);
+}
+.seg-btn {
+  border: 0; background: transparent; color: var(--text-secondary);
+  padding: 5px 11px; border-radius: 6px; font-size: 11px; font-weight: 600;
+  cursor: pointer; transition: all 0.15s ease;
+}
+.seg-btn:hover { color: var(--text-primary); }
+.seg-btn.active {
+  background: var(--bg-surface-2); color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 1px 2px rgba(0,0,0,0.4);
+  border: 1px solid var(--border-strong);
+}
+ 
+.btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 7px; font-size: 11px; font-weight: 600;
+  border: 1px solid var(--border-strong); background: var(--bg-surface-2);
+  color: var(--text-primary); cursor: pointer; transition: all 0.15s ease;
+}
+.btn:hover { background: #1c2331; border-color: rgba(255,255,255,0.22); }
+.btn:active { transform: translateY(1px); }
+.btn-amber { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.4); color: #fbbf24; }
+.btn-amber:hover { background: rgba(245,158,11,0.22); }
+.btn-red { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+.btn-red:hover { background: rgba(239,68,68,0.24); }
+.btn-emerald { background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.4); color: #6ee7b7; }
+.btn-sm { padding: 4px 9px; font-size: 11px; }
+ 
+.topbar-right { display: flex; align-items: center; gap: 10px; }
+.health-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 9px; border-radius: 6px; font-size: 11px; font-weight: 600;
+  background: var(--bg-well); border: 1px solid var(--border-subtle); color: var(--text-secondary);
+}
+.dot-ind { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.dot-ind.ok { background: var(--emerald); box-shadow: 0 0 6px rgba(16,185,129,0.6); }
+.dot-ind.warn { background: var(--amber); box-shadow: 0 0 6px rgba(245,158,11,0.6); }
+.dot-ind.err { background: var(--red); box-shadow: 0 0 6px rgba(239,68,68,0.6); }
+ 
+.state-pill {
+  padding: 5px 12px; border-radius: 6px; font-size: 11px; font-weight: 700;
+  letter-spacing: 0.05em; text-transform: uppercase;
+  border: 1px solid var(--border-strong); background: var(--bg-surface-2); color: var(--text-secondary);
+}
+.state-IDLE { background: var(--emerald-dim); border-color: rgba(16,185,129,0.38); color: #34d399; }
+.state-SCANNING, .state-CONFIRMING { background: var(--amber-dim); border-color: rgba(245,158,11,0.45); color: #fbbf24; }
+.state-ALERT_ACTIVE { background: var(--red-dim); border-color: rgba(239,68,68,0.55); color: #f87171; }
+.state-COOLDOWN { background: var(--sky-dim); border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
+.state-PIR_WARMUP, .state-CAMERA_ERROR { background: rgba(239,68,68,0.12); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+ 
+/* ── ALERT BAR (Clean, actionable) ── */
+.alert-drawer {
+  display: none;
+  margin: 12px 20px 0;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(127,29,29,0.55), rgba(153,27,27,0.32));
+  border: 1px solid rgba(239,68,68,0.55);
+  align-items: center; justify-content: space-between; gap: 16px;
+}
+.alert-drawer.visible { display: flex; }
+.alert-left { display: flex; align-items: center; gap: 12px; }
+.alert-icon {
+  width: 34px; height: 34px; border-radius: 8px;
+  background: rgba(239,68,68,0.25); color: #fca5a5;
+  display: grid; place-items: center; flex-shrink: 0;
+}
+.alert-title { font-size: 13px; font-weight: 700; color: #fecaca; letter-spacing: 0.02em; }
+.alert-meta { font-size: 11px; color: #fca5a5; margin-top: 2px; }
+ 
+/* ── MAIN SHELL ── */
+.shell { padding: 14px 20px 24px; display: flex; flex-direction: column; gap: 14px; max-width: 1720px; margin: 0 auto; }
+ 
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.03);
+  overflow: hidden;
+}
+.card-head {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.card-title {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-secondary);
+}
+.card-title svg { color: var(--text-muted); }
+.card-body { padding: 14px; }
+ 
+/* ── PIPELINE STATE MACHINE ── */
+.pipeline-card { padding: 12px 14px; }
+.pipeline-top {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 10px; gap: 12px; flex-wrap: wrap;
+}
+.pipeline-rule { font-size: 11px; color: var(--text-muted); }
+.pipeline-track {
+  display: grid;
+  grid-template-columns: 1fr 24px 1fr 24px 1fr 24px 1fr 24px 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.stage-node {
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  transition: all 0.2s ease;
+  position: relative;
+}
+.stage-node.armed { border-color: rgba(16,185,129,0.28); }
+.stage-node.active {
+  border-color: rgba(245,158,11,0.55);
+  background: linear-gradient(180deg, rgba(245,158,11,0.09), rgba(11,14,20,0.95));
+}
+.stage-node.ai-active {
+  border-color: rgba(56,189,248,0.55);
+  background: linear-gradient(180deg, rgba(56,189,248,0.09), rgba(11,14,20,0.95));
+}
+.stage-node.danger {
+  border-color: rgba(239,68,68,0.65);
+  background: linear-gradient(180deg, rgba(239,68,68,0.14), rgba(11,14,20,0.95));
+}
+.stage-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
+.stage-step { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; color: var(--text-muted); }
+.stage-badge {
+  font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
+  background: rgba(255,255,255,0.05); color: var(--text-secondary);
+}
+.stage-node.armed .stage-badge { background: var(--emerald-dim); color: #34d399; }
+.stage-node.active .stage-badge { background: var(--amber-dim); color: #fbbf24; }
+.stage-node.ai-active .stage-badge { background: var(--sky-dim); color: #38bdf8; }
+.stage-node.danger .stage-badge { background: var(--red-dim); color: #f87171; }
+.stage-name { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.stage-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-link { display: grid; place-items: center; color: #334155; transition: color 0.2s; }
+.stage-link.active { color: var(--amber); }
+.stage-link.danger { color: var(--red); }
+ 
+/* ── WORKSPACE 12-COL GRID ── */
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(380px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.left-col, .right-col { display: flex; flex-direction: column; gap: 14px; }
+ 
+/* ── VIDEO VIEWPORT ── */
+.viewport {
+  position: relative;
+  background: #05070a;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  overflow: hidden;
+}
+.viewport img {
+  width: 100%; height: 100%; object-fit: contain; display: block;
+}
+.hud-top-right {
+  position: absolute; top: 10px; right: 10px;
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.hud-chip {
+  background: rgba(9, 11, 15, 0.82);
+  border: 1px solid rgba(255,255,255,0.12);
+  backdrop-filter: blur(8px);
+  padding: 4px 8px; border-radius: 6px;
+  font-size: 11px; color: var(--text-secondary);
+}
+.hud-chip.tag-sky { border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
+.hud-chip.tag-amber { border-color: rgba(245,158,11,0.4); color: #fcd34d; }
+ 
+.standby-bar {
+  position: absolute; left: 12px; right: 12px; bottom: 12px;
+  background: rgba(9, 11, 15, 0.86);
+  border: 1px solid rgba(255,255,255,0.12);
+  backdrop-filter: blur(10px);
+  border-radius: 8px;
+  padding: 8px 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.standby-bar.hidden { display: none; }
+.scan-progress {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
+  background: rgba(255,255,255,0.08);
+}
+.scan-progress-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, var(--amber), var(--sky));
+  transition: width 0.2s linear;
+}
+ 
+/* ── CHARTS ROW ── */
+.charts-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.chart-wrap { position: relative; height: 132px; width: 100%; }
+.chart-wrap canvas { width: 100%; height: 100%; display: block; }
+.chart-legend { display: flex; align-items: center; gap: 12px; font-size: 11px; color: var(--text-muted); }
+.leg-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+ 
+/* ── SENSOR MATRIX ── */
+.sensor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sensor-tile {
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 11px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.sensor-tile.full { grid-column: 1 / -1; }
+.sensor-tile.is-active { border-color: rgba(245,158,11,0.45); }
+.sensor-tile.is-alert { border-color: rgba(239,68,68,0.55); }
+.sensor-tile.is-ok { border-color: rgba(16,185,129,0.3); }
+ 
+.tile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tile-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-muted); }
+.tile-pin { font-size: 10px; color: var(--text-muted); font-family: var(--font-mono); }
+.tile-main { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tile-value { font-size: 18px; font-weight: 700; color: var(--text-primary); }
+.tile-pill {
+  font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 4px;
+  text-transform: uppercase; letter-spacing: 0.04em;
+  background: rgba(255,255,255,0.06); color: var(--text-secondary);
+}
+.pill-ok { background: var(--emerald-dim); color: #34d399; }
+.pill-warn { background: var(--amber-dim); color: #fbbf24; }
+.pill-err { background: var(--red-dim); color: #f87171; }
+.pill-sky { background: var(--sky-dim); color: #38bdf8; }
+.tile-foot { font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between; gap: 8px; }
+ 
+/* Range Gauge Bar */
+.range-bar {
+  height: 7px; border-radius: 4px; background: #1e293b; overflow: hidden;
+  display: flex; position: relative;
+}
+.range-fill { height: 100%; transition: width 0.25s ease, background 0.25s ease; }
+ 
+/* Confirmation Stepper */
+.stepper { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.step-slot {
+  height: 26px; border-radius: 5px; background: #151b26;
+  border: 1px solid var(--border-subtle);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; color: var(--text-muted);
+  transition: all 0.2s ease;
+}
+.step-slot.hit { background: var(--amber-dim); border-color: rgba(245,158,11,0.5); color: #fbbf24; }
+.step-slot.confirmed { background: var(--red-dim); border-color: rgba(239,68,68,0.6); color: #fca5a5; }
+ 
+/* Arduino Pin Mirrors */
+.pin-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.pin-box {
+  background: #121722; border: 1px solid var(--border-subtle); border-radius: 6px;
+  padding: 6px 4px; text-align: center;
+}
+.pin-led {
+  width: 11px; height: 11px; border-radius: 50%; margin: 0 auto 4px;
+  background: #1f2937; border: 1px solid rgba(255,255,255,0.12); transition: all 0.2s;
+}
+.pin-led.on-green { background: #10b981; box-shadow: 0 0 8px #10b981; border-color: #6ee7b7; }
+.pin-led.on-blue { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; border-color: #bae6fd; }
+.pin-led.on-amber { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; border-color: #fde68a; }
+.pin-led.on-red { background: #ef4444; box-shadow: 0 0 8px #ef4444; border-color: #fecaca; }
+.pin-name { font-size: 10px; font-weight: 600; color: var(--text-secondary); }
+.pin-num { font-size: 9px; color: var(--text-muted); font-family: var(--font-mono); }
+ 
+/* Inputs & Sliders */
+.ctrl-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+select, input[type="number"] {
+  background: var(--bg-surface); border: 1px solid var(--border-strong); color: var(--text-primary);
+  border-radius: 6px; padding: 4px 8px; font-size: 11px; font-family: var(--font-mono);
+}
+input[type="range"] { accent-color: var(--sky); cursor: pointer; }
+.toggle-wrap { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 11px; color: var(--text-secondary); }
+ 
+/* ── CONSOLE & SIMULATOR TABS ── */
+.tab-bar { display: flex; gap: 6px; }
+.tab-btn {
+  border: 0; background: transparent; color: var(--text-muted); font-size: 11px; font-weight: 600;
+  padding: 4px 9px; border-radius: 5px; cursor: pointer;
+}
+.tab-btn.active { background: var(--bg-surface-2); color: var(--text-primary); border: 1px solid var(--border-subtle); }
+.log-box {
+  height: 158px; overflow-y: auto; background: var(--bg-well);
+  border: 1px solid var(--border-subtle); border-radius: 7px; padding: 8px 10px;
+  font-family: var(--font-mono); font-size: 11px; line-height: 1.55;
+}
+.log-line { display: flex; gap: 8px; border-bottom: 1px solid rgba(255,255,255,0.03); padding: 2px 0; }
+.log-ts { color: #475569; flex-shrink: 0; }
+.log-src { width: 42px; flex-shrink: 0; font-weight: 700; }
+.src-PIR { color: #fbbf24; }
+.src-ALERT { color: #f87171; }
+.src-CAM, .src-AI, .src-GPS { color: #38bdf8; }
+.src-USB, .src-UNO, .src-SMS { color: #34d399; }
+.src-ERR, .src-WARN { color: #fb7185; }
+.src-SYS, .src-CFG, .src-ACT, .src-SCAN { color: #94a3b8; }
+ 
+/* ── EVENTS AUDIT LOG ── */
+.filter-group { display: flex; align-items: center; gap: 6px; }
+.table-wrap { max-height: 290px; overflow: auto; }
+table.audit { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.audit thead { position: sticky; top: 0; z-index: 2; background: #141923; }
+table.audit th {
+  padding: 9px 12px; text-align: left; font-size: 10px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+}
+table.audit td {
+  padding: 8px 12px; border-bottom: 1px solid rgba(255,255,255,0.04); vertical-align: middle;
+}
+table.audit tbody tr { cursor: pointer; transition: background 0.12s; }
+table.audit tbody tr:hover { background: rgba(255,255,255,0.03); }
+.thumb {
+  width: 56px; height: 32px; object-fit: cover; border-radius: 4px;
+  border: 1px solid var(--border-strong); background: var(--bg-well); display: block;
+}
+ 
+/* ── MODAL ── */
+.modal-backdrop {
+  display: none; position: fixed; inset: 0; z-index: 100;
+  background: rgba(5, 7, 10, 0.82); backdrop-filter: blur(6px);
+  align-items: center; justify-content: center; padding: 20px;
+}
+.modal-backdrop.open { display: flex; }
+.modal-panel {
+  width: min(920px, 100%); background: var(--bg-surface);
+  border: 1px solid var(--border-strong); border-radius: 12px; overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+}
+.modal-body { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; padding: 16px; }
+.modal-img { width: 100%; border-radius: 8px; border: 1px solid var(--border-subtle); background: #000; }
+.kv-list { display: flex; flex-direction: column; gap: 8px; }
+.kv-row {
+  display: flex; justify-content: space-between; gap: 10px; padding: 7px 10px;
+  background: var(--bg-well); border: 1px solid var(--border-subtle); border-radius: 6px; font-size: 12px;
+}
+.kv-k { color: var(--text-muted); }
+.kv-v { color: var(--text-primary); font-family: var(--font-mono); text-align: right; }
+ 
+.note-bar {
+  font-size: 11px; color: var(--text-muted); padding: 8px 12px;
+  background: rgba(255,255,255,0.02); border-top: 1px solid var(--border-subtle);
+}
+ 
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #263042; border-radius: 3px; }
+ 
+@media (max-width: 1180px) {
+  .workspace { grid-template-columns: 1fr; }
+  .pipeline-track { grid-template-columns: 1fr; gap: 6px; }
+  .stage-link { display: none; }
+  .modal-body { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+ 
+<!-- TOP COMMAND BAR -->
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2a10 10 0 1 0 10 10"/><path d="M12 12l7-7"/><circle cx="12" cy="12" r="3"/>
+      </svg>
+    </div>
+    <div>
+      <div class="brand-title">GAJAALERT</div>
+      <div class="brand-sub" id="nodeSub">Edge Wildlife Telemetry Node • Prototype</div>
+    </div>
+  </div>
+ 
+  <div class="topbar-controls">
+    <div class="segmented" title="Select how AI inference is triggered">
+      <button class="seg-btn active" id="modePirBtn" onclick="setMode('pir_triggered')">PIR-Triggered</button>
+      <button class="seg-btn" id="modeContBtn" onclick="setMode('continuous')">Continuous AI</button>
+    </div>
+ 
+    <button class="btn btn-amber" onclick="simulatePir()" title="Simulate PIR motion event -> activates 12s Camera AI & 15s Ultrasonic scan">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+      Simulate PIR Motion
+    </button>
+ 
+    <button class="btn btn-red" onclick="silenceAlert()" title="Send SILENCE command to Arduino and clear alert">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+      Silence
+    </button>
+  </div>
+ 
+  <div class="topbar-right">
+    <div class="health-pill" title="DroidCam phone stream status">
+      <span class="dot-ind" id="dotCam"></span>
+      <span>CAM</span>
+      <span class="mono" id="pillCamRes" style="color:var(--text-muted)">--</span>
+    </div>
+    <div class="health-pill" title="Arduino UNO R4 WiFi USB serial link">
+      <span class="dot-ind" id="dotUno"></span>
+      <span class="mono" id="pillUno">UNO:OFF</span>
+    </div>
+    <div class="health-pill" title="Local GPU inference backend">
+      <span class="dot-ind" id="dotCuda"></span>
+      <span class="mono" id="pillCuda">AI</span>
+    </div>
+    <span class="mono" id="uptimeVal" style="color:var(--text-muted);font-size:12px;">00:00:00</span>
+    <span class="state-pill state-IDLE" id="stagePill">INITIALIZING</span>
+  </div>
+</header>
+ 
+<!-- ACTIONABLE ALERT BANNER -->
+<div class="alert-drawer" id="alertDrawer">
+  <div class="alert-left">
+    <div class="alert-icon">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+        <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+      </svg>
+    </div>
+    <div>
+      <div class="alert-title" id="alertBannerTitle">CONFIRMED ELEPHANT PRESENCE</div>
+      <div class="alert-meta mono" id="alertBannerMeta">Event #-- • Confidence -- • Buzzer active</div>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;">
+    <button class="btn btn-sm" id="inspectLatestBtn" onclick="inspectLatestAlert()">Inspect Evidence</button>
+    <button class="btn btn-red btn-sm" onclick="silenceAlert()">Silence Buzzer</button>
+  </div>
+</div>
+ 
+<main class="shell">
+ 
+  <!-- 1. PIPELINE ARCHITECTURE & TRIGGER FLOW -->
+  <section class="card pipeline-card">
+    <div class="pipeline-top">
+      <div class="card-title">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+        </svg>
+        End-to-End Event Pipeline (PIR Trigger → Camera &amp; Ultrasonic → YOLOv8 → Actuation)
+      </div>
+      <div class="pipeline-rule">
+        Sensor-fusion discipline: PIR initiates investigation • AI identifies species • Ultrasonic measures nearest reflecting object • GPS marks station
+      </div>
+    </div>
+ 
+    <div class="pipeline-track">
+      <div class="stage-node armed" id="pipePir">
+        <div class="stage-head"><span class="stage-step">01 · TRIGGER</span><span class="stage-badge" id="pipePirBadge">ARMED</span></div>
+        <div class="stage-name">HC-SR501 PIR</div>
+        <div class="stage-sub mono" id="pipePirSub">D2 • Events: 0</div>
+      </div>
+ 
+      <div class="stage-link" id="link1">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+      </div>
+ 
+      <div class="stage-node" id="pipeCam">
+        <div class="stage-head"><span class="stage-step">02 · OPTICAL</span><span class="stage-badge" id="pipeCamBadge">READY</span></div>
+        <div class="stage-name">Android DroidCam</div>
+        <div class="stage-sub mono" id="pipeCamSub">Stream ready • 0 FPS</div>
+      </div>
+ 
+      <div class="stage-link" id="link2">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </div>
+ 
+      <div class="stage-node" id="pipeUltra">
+        <div class="stage-head"><span class="stage-step">03 · RANGING</span><span class="stage-badge" id="pipeUltraBadge">STANDBY</span></div>
+        <div class="stage-name">HC-SR04 Ultrasonic</div>
+        <div class="stage-sub mono" id="pipeUltraSub">D9/D10 • -- cm</div>
+      </div>
+ 
+      <div class="stage-link" id="link3">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+      </div>
+ 
+      <div class="stage-node" id="pipeAi">
+        <div class="stage-head"><span class="stage-step">04 · VERIFY</span><span class="stage-badge" id="pipeAiBadge">IDLE</span></div>
+        <div class="stage-name" id="pipeAiModelName">YOLO11l Classifier</div>
+        <div class="stage-sub mono" id="pipeAiSub">0/3 (win 5) • -- ms</div>
+      </div>
+ 
+      <div class="stage-link" id="link4">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+      </div>
+ 
+      <div class="stage-node" id="pipeAct">
+        <div class="stage-head"><span class="stage-step">05 · OUTPUT</span><span class="stage-badge" id="pipeActBadge">SAFE</span></div>
+        <div class="stage-name">Buzzer &amp; Audit Log</div>
+        <div class="stage-sub mono" id="pipeActSub">D8 • Cooldown ready</div>
+      </div>
+    </div>
+  </section>
+ 
+  <!-- 2. MAIN WORKSPACE -->
+  <section class="workspace">
+ 
+    <!-- LEFT: LIVE VIDEO + REAL-TIME CHARTS -->
+    <div class="left-col">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+            </svg>
+            Live Optical Feed (DroidCam)
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="mono" style="font-size:11px;color:var(--text-muted);" id="scanTimerTop">AI IDLE</span>
+            <button class="btn btn-sm" onclick="reconnectCamera()">Reconnect Cam</button>
+          </div>
+        </div>
+ 
+        <div class="viewport">
+          <img id="videoFeed" src="/video_feed" alt="DroidCam Live Feed">
+          <div class="hud-top-right">
+            <span class="hud-chip mono" id="hudFps">-- FPS</span>
+            <span class="hud-chip mono" id="hudLat">AI -- ms</span>
+            <span class="hud-chip mono" id="hudLight">LUM --</span>
+            <span class="hud-chip mono" id="hudSharp">SHP --</span>
+            <span class="hud-chip tag-sky mono" id="hudEnh" style="display:none;">RAW</span>
+          </div>
+ 
+          <div class="standby-bar" id="standbyBar">
+            <div style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-secondary);">
+              <span class="dot-ind ok"></span>
+              <span>Camera stream live &amp; ready — YOLOv8 inference pauses until PIR motion triggers an investigation window.</span>
+            </div>
+            <button class="btn btn-amber btn-sm" onclick="simulatePir()">Trigger Scan Now</button>
+          </div>
+ 
+          <div class="scan-progress"><div class="scan-progress-fill" id="scanProgressFill"></div></div>
+        </div>
+ 
+        <div class="note-bar" id="nightNoteBar">
+          Optical sensor: Visible-light Android camera (daylight/lit evaluation). Low-light preprocessing enabled; IR illuminator or thermal sensor required for zero-light darkness.
+        </div>
+      </div>
+ 
+      <!-- TELEMETRY CHARTS -->
+      <div class="charts-row">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">HC-SR04 Nearby Object Range</div>
+            <div class="chart-legend">
+              <span><span class="leg-dot" style="background:var(--sky)"></span>cm</span>
+              <span><span class="leg-dot" style="background:var(--red)"></span>25cm Crit</span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="chart-wrap"><canvas id="distChart"></canvas></div>
+          </div>
+        </div>
+ 
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">AI Confidence &amp; Scene Luminance</div>
+            <div class="chart-legend">
+              <span><span class="leg-dot" style="background:var(--emerald)"></span>Conf %</span>
+              <span><span class="leg-dot" style="background:var(--amber)"></span>Lum %</span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="chart-wrap"><canvas id="aiChart"></canvas></div>
+          </div>
+        </div>
+      </div>
+    </div>
+ 
+    <!-- RIGHT: DETAILED SENSORS, CONTROLS & SERIAL CONSOLE -->
+    <div class="right-col">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/>
+              <line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/>
+              <line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>
+            </svg>
+            Hardware &amp; Sensor Matrix
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--text-muted);" id="eventCounterTop">Events: 0</span>
+        </div>
+ 
+        <div class="card-body">
+          <div class="sensor-grid">
+ 
+            <!-- PIR SENSOR -->
+            <div class="sensor-tile is-ok" id="tilePir">
+              <div class="tile-head">
+                <span class="tile-label">HC-SR501 PIR Motion</span>
+                <span class="tile-pin">D2</span>
+              </div>
+              <div class="tile-main">
+                <span class="tile-value mono" id="valPir">IDLE</span>
+                <span class="tile-pill pill-ok" id="badgePir">ARMED</span>
+              </div>
+              <div class="tile-foot">
+                <span id="footPirWarmup">Warm-up: --</span>
+                <span class="mono" id="footPirCount">Cnt: 0</span>
+              </div>
+            </div>
+ 
+            <!-- GPS MODULE -->
+            <div class="sensor-tile" id="tileGps">
+              <div class="tile-head">
+                <span class="tile-label">Station GPS Receiver</span>
+                <span class="tile-pin mono" id="gpsPinDiag">Serial1</span>
+              </div>
+              <div class="tile-main">
+                <span class="tile-value mono" style="font-size:13px;" id="valGps">Acquiring...</span>
+                <span class="tile-pill" id="badgeGps">NO FIX</span>
+              </div>
+              <div class="tile-foot">
+                <span id="gpsDiagTxt">Fixed monitoring node</span>
+                <span style="display:inline-flex;align-items:center;gap:8px;flex-shrink:0;">
+                  <a id="gpsMapLink" href="#" target="_blank" style="display:none;color:var(--sky);text-decoration:none;">Map ↗ </a>
+                  <button type="button" id="gpsEditBtn" onclick="toggleStationEditor()" style="background:none;border:0;padding:0;color:var(--text-secondary);font-size:11px;cursor:pointer;text-decoration:underline;">Set Station</button>
+                </span>
+              </div>
+              <div id="gpsStationEditor" style="display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
+                  <input type="text" id="stationLatInput" placeholder="Lat e.g. 12.9716" style="width:100%;background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:6px;padding:4px 7px;font-size:11px;font-family:var(--font-mono);">
+                  <input type="text" id="stationLonInput" placeholder="Lon e.g. 77.5946" style="width:100%;background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:6px;padding:4px 7px;font-size:11px;font-family:var(--font-mono);">
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <button type="button" class="btn btn-emerald btn-sm" style="flex:1;justify-content:center;" onclick="saveStationGps()">Use Fallback</button>
+                  <button type="button" class="btn btn-sm" onclick="clearStationGps()">Clear</button>
+                </div>
+                <div id="gpsEditorMsg" style="font-size:10px;color:var(--text-muted);margin-top:4px;"></div>
+              </div>
+            </div>
+ 
+            <!-- ULTRASONIC SENSOR -->
+            <div class="sensor-tile full" id="tileUltra">
+              <div class="tile-head">
+                <span class="tile-label">HC-SR04 Ultrasonic — Nearby Reflecting Object</span>
+                <span class="tile-pin">TRIG D9 / ECHO D10</span>
+              </div>
+              <div class="tile-main">
+                <span class="tile-value mono" id="valDist">--.- cm</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="mono" style="font-size:11px;color:var(--text-muted);" id="ultraWindowTxt">Standby (15s window)</span>
+                  <span class="tile-pill" id="badgeZone">NO ECHO</span>
+                </div>
+              </div>
+              <div class="range-bar">
+                <div class="range-fill" id="ultraRangeFill" style="width:0%;background:var(--sky);"></div>
+              </div>
+              <div class="ctrl-row" style="margin-top:2px;">
+                <label class="toggle-wrap" title="If enabled, buzzer and SMS wait until ultrasonic also measures an object within max cm">
+                  <input type="checkbox" id="ultraGateToggle" onchange="toggleUltraGate(this.checked)">
+                  <span>Require Ultrasonic Confirm (≤</span>
+                </label>
+                <div style="display:flex;align-items:center;gap:4px;">
+                  <input type="number" id="ultraGateMaxInput" min="10" max="400" value="200" style="width:62px;" onchange="updateUltraGateMax(this.value)">
+                  <span style="font-size:11px;color:var(--text-muted);">cm)</span>
+                </div>
+              </div>
+              <div class="tile-foot">
+                <span>Zones: ≤25cm Crit • ≤50cm Warn • ≤100cm Near • &gt;100cm Safe</span>
+                <span>Not animal distance</span>
+              </div>
+            </div>
+ 
+            <!-- AI DETECTOR -->
+            <div class="sensor-tile full" id="tileAi">
+              <div class="tile-head">
+                <span class="tile-label" id="aiTitleLbl">YOLO11l Detection &amp; Confirmation</span>
+                <span class="tile-pin" id="aiDeviceLbl">RTX 4050</span>
+              </div>
+              <div class="tile-main">
+                <span class="tile-value mono" id="valAiConf">0.0%</span>
+                <span class="tile-pill" id="badgeAi">IDLE</span>
+              </div>
+              <div class="stepper" id="confirmStepper">
+                <div class="step-slot">Frame 1</div>
+                <div class="step-slot">Frame 2</div>
+                <div class="step-slot">Frame 3</div>
+              </div>
+              <div class="ctrl-row" style="flex-wrap:wrap;gap:6px;">
+                <select id="modelSelect" onchange="changeModel(this.value)" title="Select YOLO model weights">
+                  <option value="yolo11l.pt">YOLO11l (Best)</option>
+                  <option value="yolo11m.pt">YOLO11m (Fast)</option>
+                  <option value="yolov8s.pt">YOLOv8s (Light)</option>
+                </select>
+                <select id="imgszSelect" onchange="changeImgsz(this.value)" title="Inference input resolution">
+                  <option value="960">960 px</option>
+                  <option value="640">640 px</option>
+                </select>
+                <label class="toggle-wrap" title="Multi-scale test-time augmentation boosts accuracy on hard angles">
+                  <input type="checkbox" id="ttaToggle" checked onchange="toggleTta(this.checked)">
+                  <span>TTA</span>
+                </label>
+                <label class="toggle-wrap" title="Fallback gamma + CLAHE + unsharp when raw frame misses in dark/soft scenes">
+                  <input type="checkbox" id="prepToggle" checked onchange="togglePreprocessing(this.checked)">
+                  <span>Low-Light</span>
+                </label>
+              </div>
+              <div class="ctrl-row">
+                <span style="font-size:11px;color:var(--text-muted);">Conf Threshold: <strong class="mono" id="confThreshVal">0.30</strong></span>
+                <input type="range" id="confSlider" min="0.15" max="0.85" step="0.05" value="0.30" style="width:170px;" oninput="updateThreshold(this.value)">
+              </div>
+              <div class="tile-foot">
+                <span id="otherDetectionsTxt">Scene objects: none</span>
+                <span class="mono" id="lastM2cTxt">M2C: --</span>
+              </div>
+            </div>
+ 
+            <!-- ARDUINO OUTPUTS & SERIAL LINK -->
+            <div class="sensor-tile full" id="tileUno">
+              <div class="tile-head">
+                <span class="tile-label">Arduino UNO R4 WiFi • Actuation &amp; Serial</span>
+                <span class="tile-pin mono" id="unoLinkStats">RX: 0 • Age: --</span>
+              </div>
+ 
+              <div class="pin-strip">
+                <div class="pin-box"><div class="pin-led on-green" id="ledSafe"></div><div class="pin-name">Safe</div><div class="pin-num">D3</div></div>
+                <div class="pin-box"><div class="pin-led" id="ledWarn"></div><div class="pin-name">Warn</div><div class="pin-num">D5</div></div>
+                <div class="pin-box"><div class="pin-led" id="ledCrit"></div><div class="pin-name">Crit</div><div class="pin-num">D6</div></div>
+                <div class="pin-box"><div class="pin-led" id="ledNear"></div><div class="pin-name">Emerg</div><div class="pin-num">D7</div></div>
+                <div class="pin-box"><div class="pin-led" id="ledBuzz"></div><div class="pin-name">Buzzer</div><div class="pin-num">D8</div></div>
+              </div>
+ 
+              <div class="ctrl-row" style="flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <select id="comPortSelect" style="width:96px;"></select>
+                  <button class="btn btn-sm" onclick="refreshPorts()">Scan</button>
+                  <button class="btn btn-emerald btn-sm" id="unoConnectBtn" onclick="toggleSerial()">Connect</button>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button class="btn btn-sm" onclick="testBuzzer()">Test Buzzer</button>
+                </div>
+              </div>
+              <div id="unoErrorMsg" style="display:none;font-size:11px;color:#fbbf24;margin-top:4px;line-height:1.35;"></div>
+            </div>
+ 
+          </div>
+        </div>
+      </div>
+ 
+      <!-- SYSTEM CONSOLE, SIMULATOR & SMS ALERTS -->
+      <div class="card">
+        <div class="card-head">
+          <div class="tab-bar">
+            <button class="tab-btn active" id="tabLogBtn" onclick="switchSideTab('logs')">Console</button>
+            <button class="tab-btn" id="tabSimBtn" onclick="switchSideTab('sim')">Test Bench</button>
+            <button class="tab-btn" id="tabSmsBtn" onclick="switchSideTab('sms')">SMS Alerts</button>
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--text-muted);" id="sessionSummary">Confirmed: 0 / Total: 0</span>
+        </div>
+ 
+        <div class="card-body">
+          <div id="panelLogs">
+            <div class="log-box" id="logBox"></div>
+          </div>
+ 
+          <div id="panelSim" style="display:none;">
+            <div style="font-size:11px;color:var(--text-secondary);margin-bottom:10px;">
+              Test the full <strong style="color:var(--text-primary);">PIR → Camera AI + Ultrasonic → Evidence</strong> workflow when Arduino hardware is unplugged.
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+              <div>
+                <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;margin-bottom:4px;">Simulated HC-SR04 Distance</div>
+                <select id="simDistSelect" style="width:100%;">
+                  <option value="">No Echo (-1 cm)</option>
+                  <option value="18">18 cm — Critical Zone</option>
+                  <option value="42" selected>42 cm — Warning Zone</option>
+                  <option value="82">82 cm — Near Zone</option>
+                  <option value="165">165 cm — Safe Zone</option>
+                </select>
+              </div>
+              <div>
+                <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;margin-bottom:4px;">AI Scan Window (sec)</div>
+                <div style="display:flex;gap:6px;">
+                  <input type="number" id="scanWindowInput" min="3" max="60" value="12" style="width:72px;">
+                  <button class="btn btn-sm" onclick="applyScanWindow()">Apply</button>
+                </div>
+              </div>
+            </div>
+            <button class="btn btn-amber" style="width:100%;justify-content:center;" onclick="simulatePir(true)">
+              Fire Simulated PIR Motion Event (with Ultrasonic Context)
+            </button>
+          </div>
+ 
+          <div id="panelSms" style="display:none;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+              <label class="toggle-wrap">
+                <input type="checkbox" id="smsEnabledToggle">
+                <span>Enable SMS on Confirmed Elephant</span>
+              </label>
+              <span class="tile-pill" id="smsStatusPill">NOT CONFIGURED</span>
+            </div>
+ 
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+              <div>
+                <div style="font-size:10px;color:var(--text-muted);margin-bottom:3px;">Provider</div>
+                <select id="smsProviderSelect" style="width:100%;" onchange="renderSmsFields()">
+                  <option value="twilio">Twilio SMS</option>
+                  <option value="fast2sms">Fast2SMS (India)</option>
+                  <option value="webhook">Custom SMS Webhook</option>
+                </select>
+              </div>
+              <div>
+                <div style="font-size:10px;color:var(--text-muted);margin-bottom:3px;">Target Phone</div>
+                <input type="text" id="smsToInput" placeholder="+9198XXXXXXXX" style="width:100%;background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:6px;padding:4px 8px;font-size:11px;font-family:var(--font-mono);">
+              </div>
+            </div>
+ 
+            <div id="smsTwilioFields" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:8px;">
+              <input type="text" id="twilioSidInput" placeholder="Account SID" style="width:100%;background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:6px;padding:4px 8px;font-size:11px;font-family:var(--font-mono);">
+              <input type="password" id="twilioTokenInput" placeholder="Auth Token" style="width:100%;background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:6px;padding:4px 8px;font-size:11px;font-family:var(--font-mono);">
+              <input type="text" id="twilioFromInput" placeholder="From +1..." style="width:100%;background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:6px;padding:4px 8px;font-size:11px;font-family:var(--font-mono);">
+            </div>
+ 
+            <div id="smsFast2SmsFields" style="display:none;margin-bottom:8px;">
+              <input type="password" id="fast2smsKeyInput" placeholder="Fast2SMS API Key" style="width:100%;background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:6px;padding:4px 8px;font-size:11px;font-family:var(--font-mono);">
+            </div>
+ 
+            <div id="smsWebhookFields" style="display:none;margin-bottom:8px;">
+              <input type="text" id="smsWebhookInput" placeholder="https://your-sms-gateway/send" style="width:100%;background:var(--bg-surface);border:1px solid var(--border-strong);color:var(--text-primary);border-radius:6px;padding:4px 8px;font-size:11px;font-family:var(--font-mono);">
+            </div>
+ 
+            <div style="display:flex;gap:8px;">
+              <button class="btn btn-emerald btn-sm" style="flex:1;justify-content:center;" onclick="saveSmsConfig()">Save SMS Settings</button>
+              <button class="btn btn-sm" style="flex:1;justify-content:center;" onclick="sendTestSms()">Send Test SMS</button>
+            </div>
+            <div id="smsFeedbackMsg" style="font-size:11px;color:var(--text-muted);margin-top:6px;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+ 
+  <!-- 3. EVIDENCE & EVENT AUDIT LOG -->
+  <section class="card">
+    <div class="card-head">
+      <div class="card-title">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
+        </svg>
+        Detection Events &amp; Captured Evidence
+      </div>
+      <div class="filter-group">
+        <button class="btn btn-sm" onclick="setEventFilter('all', this)">All</button>
+        <button class="btn btn-sm" onclick="setEventFilter('confirmed', this)">Confirmed</button>
+        <button class="btn btn-sm" onclick="setEventFilter('not_confirmed', this)">Unconfirmed</button>
+        <button class="btn btn-sm" onclick="loadHistory()">Refresh</button>
+      </div>
+    </div>
+ 
+    <div class="table-wrap">
+      <table class="audit">
+        <thead>
+          <tr>
+            <th>Snapshot</th>
+            <th>Timestamp</th>
+            <th>Event ID</th>
+            <th>Source</th>
+            <th>AI Result</th>
+            <th>Confidence</th>
+            <th>PIR</th>
+            <th>Nearby Object (HC-SR04)</th>
+            <th>Station GPS</th>
+            <th>Alert</th>
+          </tr>
+        </thead>
+        <tbody id="auditBody">
+          <tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:20px;">Loading event records...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+ 
+</main>
+ 
+<!-- EVIDENCE MODAL -->
+<div class="modal-backdrop" id="evidenceModal" onclick="if(event.target===this) closeModal()">
+  <div class="modal-panel">
+    <div class="card-head">
+      <div class="card-title" id="modalTitle">Event Evidence Inspection</div>
+      <button class="btn btn-sm" onclick="closeModal()">Close</button>
+    </div>
+    <div class="modal-body">
+      <img id="modalImg" class="modal-img" src="" alt="Event snapshot">
+      <div class="kv-list" id="modalMeta"></div>
+    </div>
+  </div>
+</div>
+ 
+<script>
+// ── State & History Buffers ──
+let allEvents = [];
+let eventFilter = 'all';
+let latestAlertEvent = null;
+let arduinoConnected = false;
+const MAX_POINTS = 60;
+const distHistory = [];
+const confHistory = [];
+const lumHistory = [];
+ 
+// ── Socket.IO with Polling Fallback ──
+let socket = null;
+if (typeof io !== 'undefined') {
+  socket = io();
+  socket.on('status_update', handleStatusUpdate);
+  socket.on('alert', handleNewAlert);
+}
+setInterval(() => {
+  if (!socket || !socket.connected) {
+    fetch('/api/status').then(r => r.json()).then(handleStatusUpdate).catch(() => {});
+  }
+}, 1000);
+ 
+// ── Main Telemetry Renderer ──
+function handleStatusUpdate(d) {
+  if (!d) return;
+ 
+  // Mode buttons
+  document.getElementById('modePirBtn').classList.toggle('active', d.trigger_mode === 'pir_triggered');
+  document.getElementById('modeContBtn').classList.toggle('active', d.trigger_mode === 'continuous');
+ 
+  // Topbar health pills
+  const camOk = d.camera && d.camera.connected;
+  setDot('dotCam', camOk ? 'ok' : 'err');
+  document.getElementById('pillCamRes').textContent = camOk ? `${d.camera.width}×${d.camera.height}` : 'ERR';
+ 
+  arduinoConnected = !!(d.arduino && d.arduino.connected);
+  setDot('dotUno', arduinoConnected ? 'ok' : 'warn');
+  document.getElementById('pillUno').textContent = arduinoConnected ? `${d.arduino.port}:OK` : `${d.arduino ? d.arduino.port : 'COM3'}:OFF`;
+  document.getElementById('unoConnectBtn').textContent = arduinoConnected ? 'Disconnect' : 'Connect';
+ 
+  const cudaOk = d.ai && d.ai.cuda_available;
+  setDot('dotCuda', d.ai && d.ai.loaded ? (cudaOk ? 'ok' : 'warn') : 'err');
+  document.getElementById('pillCuda').textContent = cudaOk ? 'CUDA' : 'CPU';
+ 
+  document.getElementById('uptimeVal').textContent = d.uptime || '00:00:00';
+ 
+  const pill = document.getElementById('stagePill');
+  pill.textContent = d.status || 'UNKNOWN';
+  pill.className = 'state-pill state-' + (d.stage || 'IDLE');
+ 
+  // Node GPS subtitle
+  window._latestStationGps = d.station_gps || {};
+  if (d.sensor && d.sensor.gps_valid) {
+    const srcTag = d.sensor.gps_source === 'saved_station' ? 'Saved Station' : 'Live GPS';
+    document.getElementById('nodeSub').textContent =
+      `${srcTag} ${d.sensor.latitude.toFixed(5)}, ${d.sensor.longitude.toFixed(5)} • Prototype`;
+  } else {
+    document.getElementById('nodeSub').textContent =
+      (d.sensor && Number(d.sensor.gps_chars || 0) === 0 && arduinoConnected)
+        ? 'No NMEA bytes on Serial1 • Check NEO-6M TX→D0'
+        : 'Fixed Station Node • GPS searching';
+  }
+ 
+  // Alert drawer visibility
+  const drawer = document.getElementById('alertDrawer');
+  if (d.stage === 'ALERT_ACTIVE' && latestAlertEvent) {
+    drawer.classList.add('visible');
+  } else if (d.stage !== 'ALERT_ACTIVE') {
+    drawer.classList.remove('visible');
+  }
+ 
+  // Pipeline flow nodes
+  updatePipeline(d);
+ 
+  // Camera HUD & Standby bar
+  document.getElementById('hudFps').textContent = `${(d.camera.fps || 0).toFixed(1)} FPS`;
+  document.getElementById('hudLat').textContent = d.ai.inference_ms > 0 ? `AI ${d.ai.inference_ms.toFixed(0)} ms` : 'AI IDLE';
+  document.getElementById('hudLight').textContent = `LUM ${Math.round(d.image_quality.brightness || 0)}`;
+  document.getElementById('hudSharp').textContent = `SHP ${Math.round(d.image_quality.sharpness || 0)}`;
+ 
+  const enhEl = document.getElementById('hudEnh');
+  const enhList = d.image_quality.enhancements || [];
+  if (enhList.length) {
+    enhEl.style.display = 'inline-block';
+    enhEl.textContent = enhList.join(' + ');
+  } else {
+    enhEl.style.display = 'none';
+  }
+ 
+  const showStandby = d.trigger_mode === 'pir_triggered' && !d.pipeline.is_scanning && d.stage === 'IDLE';
+  document.getElementById('standbyBar').classList.toggle('hidden', !showStandby);
+ 
+  const scanFill = document.getElementById('scanProgressFill');
+  const scanTop = document.getElementById('scanTimerTop');
+  if (d.pipeline.is_scanning && d.pipeline.scan_window > 0) {
+    const pct = Math.min(100, ((d.pipeline.scan_window - d.pipeline.scan_remaining) / d.pipeline.scan_window) * 100);
+    scanFill.style.width = pct.toFixed(1) + '%';
+    scanTop.textContent = `AI SCAN WINDOW: ${d.pipeline.scan_remaining.toFixed(1)}s`;
+    scanTop.style.color = '#fbbf24';
+  } else if (d.trigger_mode === 'continuous') {
+    scanFill.style.width = '100%';
+    scanTop.textContent = 'CONTINUOUS AI ACTIVE';
+    scanTop.style.color = '#38bdf8';
+  } else {
+    scanFill.style.width = '0%';
+    scanTop.textContent = d.pipeline.cooldown_active ? `COOLDOWN ${d.pipeline.cooldown_remaining.toFixed(0)}s` : 'AI STANDBY';
+    scanTop.style.color = 'var(--text-muted)';
+  }
+ 
+  // Sensor tiles
+  updateSensorMatrix(d);
+ 
+  // Charts
+  const distVal = d.sensor.distance_cm > 0 ? d.sensor.distance_cm : null;
+  pushSample(distHistory, distVal);
+  pushSample(confHistory, Math.round((d.ai.confidence || 0) * 100));
+  pushSample(lumHistory, Math.round(((d.image_quality.brightness || 0) / 255) * 100));
+  drawCharts();
+ 
+  // Logs
+  renderLogs(d.logs || [], d.serial_logs || []);
+  document.getElementById('sessionSummary').textContent =
+    `Session Confirmed: ${d.stats.session_confirmed} • Logged Total: ${d.stats.total_logged}`;
+  document.getElementById('eventCounterTop').textContent = `Events: ${d.stats.total_logged}`;
+ 
+  // Sync control inputs when not actively focused
+  const slider = document.getElementById('confSlider');
+  if (d.ai && typeof d.ai.confidence_threshold === 'number' && document.activeElement !== slider) {
+    slider.value = d.ai.confidence_threshold.toFixed(2);
+    document.getElementById('confThreshVal').textContent = d.ai.confidence_threshold.toFixed(2);
+  }
+  const mSel = document.getElementById('modelSelect');
+  if (d.ai && d.ai.model_name) {
+    if (document.activeElement !== mSel) mSel.value = d.ai.model_name;
+    const cleanName = d.ai.model_name.replace('.pt', '').toUpperCase();
+    document.getElementById('pipeAiModelName').textContent = `${cleanName} Classifier`;
+    document.getElementById('aiTitleLbl').textContent = `${cleanName} Detection & Confirmation`;
+  }
+  const szSel = document.getElementById('imgszSelect');
+  if (d.ai && d.ai.image_size && document.activeElement !== szSel) {
+    szSel.value = String(d.ai.image_size);
+  }
+  const ttaEl = document.getElementById('ttaToggle');
+  if (d.ai && typeof d.ai.use_tta === 'boolean' && document.activeElement !== ttaEl) {
+    ttaEl.checked = d.ai.use_tta;
+  }
+  const prep = document.getElementById('prepToggle');
+  if (d.image_quality && document.activeElement !== prep) {
+    prep.checked = !!d.image_quality.preprocessing_enabled;
+  }
+  const swInput = document.getElementById('scanWindowInput');
+  if (d.pipeline && d.pipeline.scan_window && document.activeElement !== swInput) {
+    swInput.value = d.pipeline.scan_window;
+  }
+  const ugEl = document.getElementById('ultraGateToggle');
+  if (d.pipeline && document.activeElement !== ugEl) {
+    ugEl.checked = !!d.pipeline.require_ultrasonic_confirm;
+  }
+  const ugMaxEl = document.getElementById('ultraGateMaxInput');
+  if (d.pipeline && d.pipeline.ultrasonic_confirm_max_cm && document.activeElement !== ugMaxEl) {
+    ugMaxEl.value = Math.round(d.pipeline.ultrasonic_confirm_max_cm);
+  }
+  if (d.sms) {
+    const pill = document.getElementById('smsStatusPill');
+    if (d.sms.enabled && d.sms.configured) {
+      pill.textContent = d.sms.sent_count > 0 ? `READY (${d.sms.sent_count} SENT)` : 'READY';
+      pill.className = 'tile-pill pill-ok';
+    } else if (d.sms.enabled) {
+      pill.textContent = 'NEEDS CREDS';
+      pill.className = 'tile-pill pill-warn';
+    } else {
+      pill.textContent = 'DISABLED';
+      pill.className = 'tile-pill';
+    }
+  }
+}
+ 
+function updatePipeline(d) {
+  const pirOn = d.sensor.pir_active;
+  const scanning = d.pipeline.is_scanning || d.trigger_mode === 'continuous';
+  const ultraOn = d.pipeline.ultrasonic_active;
+  const confirming = d.ai.consecutive > 0;
+  const alerted = d.stage === 'ALERT_ACTIVE';
+ 
+  setStage('pipePir', pirOn ? 'active' : 'armed',
+    pirOn ? (d.sensor.simulated ? 'SIM TRIGGER' : 'MOTION') : 'ARMED',
+    `D2 • Events: ${d.sensor.pir_event_count || 0}`);
+ 
+  setStage('pipeCam', !d.camera.connected ? 'danger' : (scanning ? 'ai-active' : 'armed'),
+    !d.camera.connected ? 'LOST' : (scanning ? 'ANALYZING' : 'READY'),
+    `${d.camera.width || 0}×${d.camera.height || 0} • ${(d.camera.fps || 0).toFixed(0)} FPS`);
+ 
+  setStage('pipeUltra', ultraOn ? 'active' : '',
+    ultraOn ? `${d.pipeline.ultrasonic_remaining.toFixed(0)}s` : 'STANDBY',
+    d.sensor.distance_cm > 0 ? `${d.sensor.distance_cm.toFixed(1)} cm (${d.sensor.zone})` : 'No echo / idle');
+ 
+  setStage('pipeAi', alerted ? 'danger' : (confirming ? 'active' : (scanning ? 'ai-active' : '')),
+    alerted ? 'MATCH' : (confirming ? `${d.ai.consecutive}/${d.ai.confirmation_needed}` : (scanning ? 'SCAN' : 'IDLE')),
+    `${d.ai.consecutive}/${d.ai.confirmation_needed} frames • ${d.ai.inference_ms.toFixed(0)} ms`);
+ 
+  setStage('pipeAct', alerted ? 'danger' : (d.pipeline.cooldown_active ? 'ai-active' : 'armed'),
+    d.pipeline.buzzer_active ? 'BUZZER ON' : (d.pipeline.cooldown_active ? 'COOLDOWN' : 'ARMED'),
+    d.pipeline.buzzer_active ? `D8 active (${d.pipeline.buzzer_remaining.toFixed(1)}s)` :
+    (d.stats.last_alert_time ? `Last: ${d.stats.last_alert_time}` : 'Awaiting trigger'));
+ 
+  document.getElementById('link1').className = 'stage-link' + (pirOn || scanning ? ' active' : '');
+  document.getElementById('link2').className = 'stage-link' + (ultraOn ? ' active' : '');
+  document.getElementById('link3').className = 'stage-link' + (confirming ? ' active' : '');
+  document.getElementById('link4').className = 'stage-link' + (alerted ? ' danger' : '');
+}
+ 
+function updateSensorMatrix(d) {
+  // PIR
+  const tilePir = document.getElementById('tilePir');
+  const valPir = document.getElementById('valPir');
+  const badgePir = document.getElementById('badgePir');
+  if (d.sensor.pir_active) {
+    tilePir.className = 'sensor-tile is-active';
+    valPir.textContent = d.sensor.simulated ? 'SIM MOTION' : 'MOTION';
+    valPir.style.color = '#fbbf24';
+    badgePir.textContent = 'HIGH';
+    badgePir.className = 'tile-pill pill-warn';
+  } else {
+    tilePir.className = 'sensor-tile is-ok';
+    valPir.textContent = 'IDLE';
+    valPir.style.color = '#34d399';
+    badgePir.textContent = 'ARMED';
+    badgePir.className = 'tile-pill pill-ok';
+  }
+  const wu = d.arduino.warmup_done;
+  document.getElementById('footPirWarmup').textContent =
+    wu === false ? 'Warm-up: settling' : wu === true ? 'Warm-up: ready' : (arduinoConnected ? 'Warm-up: OK' : 'Simulator ready');
+  document.getElementById('footPirCount').textContent = `Evt: #${d.pipeline.current_event_id || 0}`;
+ 
+  // GPS
+  const tileGps = document.getElementById('tileGps');
+  const valGps = document.getElementById('valGps');
+  const badgeGps = document.getElementById('badgeGps');
+  const mapLink = document.getElementById('gpsMapLink');
+  const pinDiag = document.getElementById('gpsPinDiag');
+  const diagTxt = document.getElementById('gpsDiagTxt');
+  const s = d.sensor || {};
+  const gpsSource = s.gps_source || (s.gps_live_fix ? 'live_gps' : (s.gps_valid ? 'saved_station' : 'none'));
+  const sats = Number(s.gps_sats || 0);
+  const hdop = Number(s.gps_hdop !== undefined ? s.gps_hdop : 99.9);
+  const chars = Number(s.gps_chars || 0);
+  const ageMs = (s.gps_age_ms !== undefined && s.gps_age_ms !== null) ? Number(s.gps_age_ms) : -1;
+ 
+  if (!arduinoConnected) {
+    pinDiag.textContent = 'Serial1 • OFF';
+  } else if (chars === 0) {
+    pinDiag.textContent = 'Serial1 • 0 NMEA B';
+  } else if (gpsSource === 'live_gps') {
+    pinDiag.textContent = `Serial1 • ${sats} sat • HDOP ${hdop.toFixed(1)}`;
+  } else {
+    pinDiag.textContent = `Serial1 • ${chars}B • ${sats} sat`;
+  }
+ 
+  if (gpsSource === 'live_gps') {
+    tileGps.className = 'sensor-tile is-ok';
+    valGps.textContent = `${s.latitude.toFixed(5)}, ${s.longitude.toFixed(5)}`;
+    badgeGps.textContent = 'LIVE FIX';
+    badgeGps.className = 'tile-pill pill-ok';
+    diagTxt.textContent = `Live lock (${sats} sats${ageMs >= 0 ? `, ${(ageMs / 1000).toFixed(1)}s age` : ''})`;
+    mapLink.style.display = 'inline';
+    mapLink.href = `https://maps.google.com/?q=${s.latitude},${s.longitude}`;
+  } else if (gpsSource === 'saved_station') {
+    tileGps.className = 'sensor-tile';
+    valGps.textContent = `${s.latitude.toFixed(5)}, ${s.longitude.toFixed(5)}`;
+    badgeGps.textContent = 'SAVED NODE';
+    badgeGps.className = 'tile-pill pill-sky';
+    diagTxt.textContent = arduinoConnected
+      ? (chars === 0 ? 'Station fallback • 0 NMEA B (check TX→D0)' : `Station fallback • NMEA OK (${sats} sat)`)
+      : 'Saved station fallback';
+    mapLink.style.display = 'inline';
+    mapLink.href = `https://maps.google.com/?q=${s.latitude},${s.longitude}`;
+  } else if (!arduinoConnected) {
+    tileGps.className = 'sensor-tile';
+    valGps.textContent = 'No Arduino / Fix';
+    badgeGps.textContent = 'NO FIX';
+    badgeGps.className = 'tile-pill';
+    diagTxt.textContent = 'Connect Arduino or set station fallback';
+    mapLink.style.display = 'none';
+  } else if (chars === 0) {
+    tileGps.className = 'sensor-tile is-active';
+    valGps.textContent = 'No NMEA Data';
+    badgeGps.textContent = 'CHECK WIRING';
+    badgeGps.className = 'tile-pill pill-warn';
+    diagTxt.textContent = '0 NMEA bytes — check GPS TX→D0, VCC, 9600 baud';
+    mapLink.style.display = 'none';
+  } else {
+    tileGps.className = 'sensor-tile';
+    valGps.textContent = `Searching (${sats} sat)`;
+    badgeGps.textContent = 'NMEA OK';
+    badgeGps.className = 'tile-pill pill-sky';
+    diagTxt.textContent = `${chars} NMEA B received • Needs outdoor sky view`;
+    mapLink.style.display = 'none';
+  }
+ 
+  // Ultrasonic
+  const dist = d.sensor.distance_cm;
+  const zone = d.sensor.zone || 'no_echo';
+  const tileUltra = document.getElementById('tileUltra');
+  const badgeZone = document.getElementById('badgeZone');
+  document.getElementById('valDist').textContent = dist > 0 ? `${dist.toFixed(1)} cm` : '--.- cm';
+  badgeZone.textContent = zone.replace('_', ' ').toUpperCase();
+  document.getElementById('ultraWindowTxt').textContent = d.pipeline.ultrasonic_active
+    ? `Ranging active (${d.pipeline.ultrasonic_remaining.toFixed(1)}s)` : 'Standby (15s window)';
+ 
+  const zoneCls = { safe: 'pill-ok', near: 'pill-sky', warning: 'pill-warn', critical: 'pill-err', no_echo: '' };
+  badgeZone.className = 'tile-pill ' + (zoneCls[zone] || '');
+  tileUltra.className = 'sensor-tile full' + (zone === 'critical' ? ' is-alert' : d.pipeline.ultrasonic_active ? ' is-active' : '');
+ 
+  const pct = dist > 0 ? Math.min(100, Math.max(4, (1 - Math.min(dist, 200) / 200) * 100)) : 0;
+  const fill = document.getElementById('ultraRangeFill');
+  fill.style.width = pct.toFixed(0) + '%';
+  fill.style.background = zone === 'critical' ? 'var(--red)' : zone === 'warning' ? 'var(--amber)' : zone === 'near' ? 'var(--sky)' : 'var(--emerald)';
+ 
+  // AI Detector
+  const confPct = (d.ai.confidence || 0) * 100;
+  document.getElementById('valAiConf').textContent = `${confPct.toFixed(1)}%`;
+  document.getElementById('aiDeviceLbl').textContent = d.ai.device_name || 'CPU';
+  const badgeAi = document.getElementById('badgeAi');
+  if (d.ai.confirmed || d.stage === 'ALERT_ACTIVE') {
+    badgeAi.textContent = 'CONFIRMED'; badgeAi.className = 'tile-pill pill-err';
+  } else if (d.ai.consecutive > 0) {
+    badgeAi.textContent = 'CANDIDATE'; badgeAi.className = 'tile-pill pill-warn';
+  } else if (d.pipeline.is_scanning || d.trigger_mode === 'continuous') {
+    badgeAi.textContent = 'SCANNING'; badgeAi.className = 'tile-pill pill-sky';
+  } else {
+    badgeAi.textContent = 'IDLE'; badgeAi.className = 'tile-pill';
+  }
+ 
+  // Stepper
+  const needed = d.ai.confirmation_needed || 3;
+  const consec = d.ai.consecutive || 0;
+  const stepper = document.getElementById('confirmStepper');
+  stepper.style.gridTemplateColumns = `repeat(${needed}, 1fr)`;
+  let slotsHtml = '';
+  for (let i = 0; i < needed; i++) {
+    const active = i < consec;
+    const cls = d.ai.confirmed ? 'confirmed' : (active ? 'hit' : '');
+    slotsHtml += `<div class="step-slot ${cls}">F${i + 1}${active ? ' ✓ ' : ''}</div>`;
+  }
+  stepper.innerHTML = slotsHtml;
+ 
+  const others = (d.ai.other_detections || []).map(o => `${o.name} ${(o.conf * 100).toFixed(0)}%`);
+  document.getElementById('otherDetectionsTxt').textContent =
+    others.length ? `Other classes: ${others.join(', ')}` : 'Other scene objects: none';
+  const m2c = d.pipeline.last_motion_to_confirm_ms;
+  document.getElementById('lastM2cTxt').textContent = m2c ? `M2C: ${m2c} ms` : 'M2C: --';
+ 
+  // LEDs & Serial Stats
+  const leds = d.leds || {};
+  document.getElementById('ledSafe').className = 'pin-led' + (leds.safe ? ' on-green' : '');
+  document.getElementById('ledNear').className = 'pin-led' + ((leds.critical || leds.buzzer) ? ' on-red' : '');
+  document.getElementById('ledWarn').className = 'pin-led' + ((leds.warning || leds.near) ? ' on-amber' : '');
+  document.getElementById('ledCrit').className = 'pin-led' + (leds.critical ? ' on-red' : '');
+  document.getElementById('ledBuzz').className = 'pin-led' + (leds.buzzer ? ' on-red' : '');
+ 
+  const age = d.arduino.last_msg_age_ms != null ? `${d.arduino.last_msg_age_ms}ms` : '--';
+  document.getElementById('unoLinkStats').textContent = `RX: ${d.arduino.rx_count || 0} • Age: ${age}`;
+  const errEl = document.getElementById('unoErrorMsg');
+  if (d.arduino.error && !d.arduino.connected) {
+    errEl.style.display = 'block';
+    errEl.textContent = d.arduino.error;
+  } else {
+    errEl.style.display = 'none';
+  }
+}
+ 
+function handleNewAlert(ev) {
+  latestAlertEvent = ev;
+  const drawer = document.getElementById('alertDrawer');
+  drawer.classList.add('visible');
+  document.getElementById('alertBannerTitle').textContent =
+    `CONFIRMED ELEPHANT DETECTION — EVENT #${ev.event_id}`;
+  const distTxt = ev.nearby_object_distance_cm > 0 ? `${ev.nearby_object_distance_cm} cm (${ev.distance_zone})` : 'No ultrasonic echo';
+  document.getElementById('alertBannerMeta').textContent =
+    `Confidence ${(ev.ai_confidence * 100).toFixed(1)}% • Trigger: ${ev.trigger_source || 'pir'} • Nearby object: ${distTxt}`;
+ 
+  allEvents.push(ev);
+  renderAuditTable();
+}
+ 
+// ── Charts ──
+function pushSample(arr, val) {
+  arr.push(val);
+  if (arr.length > MAX_POINTS) arr.shift();
+}
+ 
+function drawCharts() {
+  drawLineChart('distChart', [
+    { data: distHistory, color: '#38bdf8', max: 200 }
+  ], [
+    { val: 25, color: 'rgba(239,68,68,0.4)' },
+    { val: 50, color: 'rgba(245,158,11,0.3)' },
+    { val: 100, color: 'rgba(56,189,248,0.2)' }
+  ], 200);
+ 
+  drawLineChart('aiChart', [
+    { data: confHistory, color: '#10b981', max: 100 },
+    { data: lumHistory, color: '#f59e0b', max: 100, dashed: true }
+  ], [
+    { val: 35, color: 'rgba(16,185,129,0.25)' }
+  ], 100);
+}
+ 
+function drawLineChart(canvasId, seriesList, guides, yMax) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr; canvas.height = h * dpr;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+ 
+  // Subtle horizontal grid
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i <= 3; i++) {
+    const y = (h / 4) * i;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+ 
+  // Guide thresholds
+  guides.forEach(g => {
+    const y = h - (g.val / yMax) * (h - 12) - 6;
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = g.color;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    ctx.restore();
+  });
+ 
+  // Series
+  seriesList.forEach(s => {
+    const pts = s.data;
+    if (pts.length < 2) return;
+    ctx.save();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 1.8;
+    if (s.dashed) ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    let started = false;
+    pts.forEach((v, idx) => {
+      if (v === null || v === undefined) { started = false; return; }
+      const x = (idx / (MAX_POINTS - 1)) * w;
+      const y = h - (Math.min(yMax, Math.max(0, v)) / yMax) * (h - 12) - 6;
+      if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+    });
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+ 
+// ── Logs Console ──
+function renderLogs(sysLogs, serLogs) {
+  const combined = [...sysLogs, ...serLogs].slice(-30);
+  const box = document.getElementById('logBox');
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+  box.innerHTML = combined.map(l =>
+    `<div class="log-line"><span class="log-ts">${l.time}</span><span class="log-src src-${l.source}">${l.source}</span><span>${escapeHtml(l.message)}</span></div>`
+  ).join('') || '<div style="color:var(--text-muted);">No log entries yet...</div>';
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+ 
+// ── Events Table & Modal ──
+function loadHistory() {
+  fetch('/api/events').then(r => r.json()).then(events => {
+    allEvents = events || [];
+    renderAuditTable();
+  }).catch(() => {});
+}
+ 
+function setEventFilter(filter, btn) {
+  eventFilter = filter;
+  document.querySelectorAll('.filter-group .btn').forEach(b => b.classList.remove('btn-emerald'));
+  if (btn) btn.classList.add('btn-emerald');
+  renderAuditTable();
+}
+ 
+function renderAuditTable() {
+  const tb = document.getElementById('auditBody');
+  const filtered = allEvents.slice().reverse().filter(ev => eventFilter === 'all' || ev.ai_result === eventFilter);
+  if (!filtered.length) {
+    tb.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);padding:20px;">No matching events recorded.</td></tr>';
+    return;
+  }
+  tb.innerHTML = filtered.map((ev, idx) => {
+    const ts = ev.timestamp ? (ev.timestamp.split('T')[1] || ev.timestamp).split('.')[0] : '--';
+    const res = (ev.ai_result || 'not_confirmed').toUpperCase();
+    const resPill = res === 'CONFIRMED' ? 'pill-err' : res === 'CANDIDATE' ? 'pill-warn' : '';
+    const dist = ev.nearby_object_distance_cm > 0 ? `${ev.nearby_object_distance_cm} cm (${ev.distance_zone || '--'})` : 'No echo';
+    const gps = ev.gps_valid
+      ? `${Number(ev.station_latitude).toFixed(4)}, ${Number(ev.station_longitude).toFixed(4)}${ev.gps_source === 'saved_station' ? ' (Saved)' : ''}`
+      : 'No Fix';
+    const alertTxt = ev.alert_sent ? (ev.alert_acknowledged ? 'SENT + ACK' : 'SENT') : '--';
+    const thumbHtml = ev.image_url ? `<img class="thumb" src="${ev.image_url}" alt="Snapshot">` : '<div class="thumb"></div>';
+    return `<tr onclick="openEvidenceModal(${idx})">
+      <td>${thumbHtml}</td>
+      <td class="mono">${ts}</td>
+      <td class="mono">#${ev.event_id}</td>
+      <td class="mono" style="color:var(--text-muted);">${(ev.trigger_source || 'pir').toUpperCase()}</td>
+      <td><span class="tile-pill ${resPill}">${res}</span></td>
+      <td class="mono">${((ev.ai_confidence || 0) * 100).toFixed(1)}%</td>
+      <td>${ev.pir_active ? 'HIGH' : 'Low'}</td>
+      <td class="mono">${dist}</td>
+      <td class="mono" style="font-size:11px;">${gps}</td>
+      <td class="mono" style="color:${ev.alert_sent ? '#fca5a5' : 'var(--text-muted)'};">${alertTxt}</td>
+    </tr>`;
+  }).join('');
+  window._renderedEvents = filtered;
+}
+ 
+function openEvidenceModal(idx) {
+  const ev = (window._renderedEvents || [])[idx];
+  if (!ev) return;
+  showEventInModal(ev);
+}
+function inspectLatestAlert() {
+  if (latestAlertEvent) showEventInModal(latestAlertEvent);
+}
+function showEventInModal(ev) {
+  document.getElementById('modalTitle').textContent = `Evidence Inspection — Event #${ev.event_id}`;
+  document.getElementById('modalImg').src = ev.image_url || '';
+  const pairs = [
+    ['Timestamp', ev.timestamp || '--'],
+    ['AI Result', (ev.ai_result || '--').toUpperCase()],
+    ['Confidence', `${((ev.ai_confidence || 0) * 100).toFixed(1)}%`],
+    ['Confirmation Rule', ev.confirmation_rule || '3_consecutive_frames'],
+    ['Trigger Source', ev.trigger_source || 'pir'],
+    ['PIR State', ev.pir_active ? 'MOTION HIGH' : 'Low / Idle'],
+    ['Nearby Object (HC-SR04)', ev.nearby_object_distance_cm > 0 ? `${ev.nearby_object_distance_cm} cm (${ev.distance_zone})` : 'No echo'],
+    ['Station GPS', ev.gps_valid ? `${ev.station_latitude}, ${ev.station_longitude}${ev.gps_source === 'saved_station' ? ' (Saved Station)' : ' (Live GPS)'}` : 'No satellite fix'],
+    ['Motion-to-Confirm', ev.motion_to_confirm_ms ? `${ev.motion_to_confirm_ms} ms` : '--'],
+    ['Alert / Ack', `${ev.alert_sent ? 'Sent' : 'None'} / ${ev.alert_acknowledged ? 'UNO Ack' : 'No Ack'}`],
+    ['SMS Alert', ev.sms_status ? `${ev.sms_status}${ev.sms_to ? ' (' + ev.sms_to + ')' : ''}` : '--']
+  ];
+  document.getElementById('modalMeta').innerHTML = pairs.map(([k, v]) =>
+    `<div class="kv-row"><span class="kv-k">${k}</span><span class="kv-v">${escapeHtml(String(v))}</span></div>`
+  ).join('');
+  document.getElementById('evidenceModal').classList.add('open');
+}
+function closeModal() { document.getElementById('evidenceModal').classList.remove('open'); }
+ 
+// ── Control Actions ──
+function setMode(mode) {
+  postJson('/api/control/mode', { mode });
+}
+function simulatePir(useSimDist) {
+  const distEl = document.getElementById('simDistSelect');
+  const payload = (useSimDist && distEl && distEl.value) ? { distance_cm: parseFloat(distEl.value) } : {};
+  postJson('/api/control/simulate_pir', payload);
+}
+function silenceAlert() {
+  postJson('/api/control/silence', {});
+  document.getElementById('alertDrawer').classList.remove('visible');
+}
+function testBuzzer() {
+  postJson('/api/control/test_buzzer', {});
+}
+function updateThreshold(val) {
+  document.getElementById('confThreshVal').textContent = Number(val).toFixed(2);
+  postJson('/api/control/settings', { confidence_threshold: parseFloat(val) });
+}
+function togglePreprocessing(enabled) {
+  postJson('/api/control/settings', { enable_preprocessing: enabled });
+}
+function changeModel(modelPath) {
+  postJson('/api/control/settings', { model_path: modelPath });
+}
+function changeImgsz(sz) {
+  postJson('/api/control/settings', { image_size: parseInt(sz, 10) });
+}
+function toggleTta(enabled) {
+  postJson('/api/control/settings', { use_tta: enabled });
+}
+function applyScanWindow() {
+  const val = parseInt(document.getElementById('scanWindowInput').value, 10);
+  if (!isNaN(val)) postJson('/api/control/settings', { scan_window_seconds: val });
+}
+function reconnectCamera() {
+  postJson('/api/camera/reconnect', {});
+}
+function refreshPorts() {
+  fetch('/api/ports').then(r => r.json()).then(data => {
+    const sel = document.getElementById('comPortSelect');
+    const ports = data.ports || [];
+    const cur = sel.value || 'COM3';
+    const opts = ports.length ? ports.map(p => `<option value="${p.device}">${p.device}</option>`) : ['<option value="COM3">COM3</option>'];
+    sel.innerHTML = opts.join('');
+    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+  }).catch(() => {});
+}
+function toggleSerial() {
+  const port = document.getElementById('comPortSelect').value || 'COM3';
+  postJson('/api/serial/connect', { action: arduinoConnected ? 'disconnect' : 'connect', port });
+}
+function switchSideTab(tab) {
+  document.getElementById('panelLogs').style.display = tab === 'logs' ? 'block' : 'none';
+  document.getElementById('panelSim').style.display = tab === 'sim' ? 'block' : 'none';
+  document.getElementById('panelSms').style.display = tab === 'sms' ? 'block' : 'none';
+  document.getElementById('tabLogBtn').classList.toggle('active', tab === 'logs');
+  document.getElementById('tabSimBtn').classList.toggle('active', tab === 'sim');
+  document.getElementById('tabSmsBtn').classList.toggle('active', tab === 'sms');
+}
+function toggleUltraGate(enabled) {
+  postJson('/api/control/settings', { require_ultrasonic_confirm: enabled });
+}
+function updateUltraGateMax(val) {
+  const num = parseFloat(val);
+  if (!isNaN(num)) postJson('/api/control/settings', { ultrasonic_confirm_max_cm: num });
+}
+function renderSmsFields() {
+  const p = document.getElementById('smsProviderSelect').value;
+  document.getElementById('smsTwilioFields').style.display = p === 'twilio' ? 'grid' : 'none';
+  document.getElementById('smsFast2SmsFields').style.display = p === 'fast2sms' ? 'block' : 'none';
+  document.getElementById('smsWebhookFields').style.display = p === 'webhook' ? 'block' : 'none';
+}
+function loadSmsConfig() {
+  fetch('/api/sms/config').then(r => r.json()).then(s => {
+    document.getElementById('smsEnabledToggle').checked = !!s.enabled;
+    document.getElementById('smsProviderSelect').value = s.provider || 'twilio';
+    document.getElementById('smsToInput').value = s.to_number || '';
+    document.getElementById('twilioSidInput').value = s.twilio_sid || '';
+    document.getElementById('twilioFromInput').value = s.twilio_from || '';
+    if (s.has_twilio_token) document.getElementById('twilioTokenInput').value = '********';
+    if (s.has_fast2sms_key) document.getElementById('fast2smsKeyInput').value = '********';
+    document.getElementById('smsWebhookInput').value = s.webhook_url || '';
+    renderSmsFields();
+  }).catch(() => {});
+}
+function saveSmsConfig() {
+  const body = {
+    enabled: document.getElementById('smsEnabledToggle').checked,
+    provider: document.getElementById('smsProviderSelect').value,
+    to_number: document.getElementById('smsToInput').value,
+    twilio_sid: document.getElementById('twilioSidInput').value,
+    twilio_token: document.getElementById('twilioTokenInput').value,
+    twilio_from: document.getElementById('twilioFromInput').value,
+    fast2sms_api_key: document.getElementById('fast2smsKeyInput').value,
+    webhook_url: document.getElementById('smsWebhookInput').value,
+  };
+  postJson('/api/sms/config', body).then(res => {
+    const fb = document.getElementById('smsFeedbackMsg');
+    if (res && res.ok) {
+      fb.style.color = '#34d399';
+      fb.textContent = res.sms.configured ? 'SMS settings saved & ready.' : 'Saved. Add credentials and target phone to send SMS.';
+    }
+  });
+}
+function sendTestSms() {
+  const fb = document.getElementById('smsFeedbackMsg');
+  fb.style.color = 'var(--text-secondary)';
+  fb.textContent = 'Sending test SMS...';
+  postJson('/api/control/test_sms', {}).then(res => {
+    if (res && res.ok) {
+      fb.style.color = '#34d399';
+      fb.textContent = `Test SMS sent to ${res.result.to} (${res.result.provider}).`;
+    } else {
+      fb.style.color = '#f87171';
+      fb.textContent = (res && res.result && res.result.error) ? res.result.error : 'SMS failed.';
+    }
+  });
+}
+ 
+function toggleStationEditor() {
+  const box = document.getElementById('gpsStationEditor');
+  const isOpen = box.style.display !== 'none';
+  box.style.display = isOpen ? 'none' : 'block';
+  if (!isOpen) {
+    const sg = window._latestStationGps || {};
+    if (sg.latitude || sg.longitude) {
+      document.getElementById('stationLatInput').value = sg.latitude || '';
+      document.getElementById('stationLonInput').value = sg.longitude || '';
+    }
+    const msgEl = document.getElementById('gpsEditorMsg');
+    msgEl.style.color = 'var(--text-muted)';
+    msgEl.textContent = sg.saved_at
+      ? `Saved ${sg.saved_at}`
+      : 'Used when GPS has no live sky fix.';
+  }
+}
+function saveStationGps() {
+  const lat = document.getElementById('stationLatInput').value.trim();
+  const lon = document.getElementById('stationLonInput').value.trim();
+  const fb = document.getElementById('gpsEditorMsg');
+  postJson('/api/gps/station', { latitude: lat, longitude: lon, enabled: true }).then(res => {
+    if (res && res.ok) {
+      fb.style.color = '#34d399';
+      fb.textContent = `Fallback active (${res.station_gps.latitude.toFixed(5)}, ${res.station_gps.longitude.toFixed(5)})`;
+    } else {
+      fb.style.color = '#f87171';
+      fb.textContent = (res && res.error) ? res.error : 'Invalid coordinates.';
+    }
+  });
+}
+function clearStationGps() {
+  const fb = document.getElementById('gpsEditorMsg');
+  postJson('/api/gps/station', { action: 'clear' }).then(res => {
+    if (res && res.ok) {
+      document.getElementById('stationLatInput').value = '';
+      document.getElementById('stationLonInput').value = '';
+      fb.style.color = 'var(--text-muted)';
+      fb.textContent = 'Saved fallback cleared.';
+    }
+  });
+}
+ 
+// ── Utilities ──
+function postJson(url, body) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }).then(r => r.json()).then(res => {
+    fetch('/api/status').then(r => r.json()).then(handleStatusUpdate).catch(() => {});
+    return res;
+  }).catch(() => {});
+}
+window.addEventListener('resize', drawCharts);
+function setDot(id, cls) {
+  document.getElementById(id).className = 'dot-ind ' + cls;
+}
+function setStage(id, cls, badge, sub) {
+  const el = document.getElementById(id);
+  el.className = 'stage-node' + (cls ? ' ' + cls : '');
+  document.getElementById(id + 'Badge').textContent = badge;
+  document.getElementById(id + 'Sub').textContent = sub;
+}
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+ 
+// Init
+refreshPorts();
+loadHistory();
+loadSmsConfig();
+</script>
+</body>
+</html>

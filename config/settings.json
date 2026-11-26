@@ -1,0 +1,41 @@
+{
+    "camera_index": 1,
+    "use_dshow": false,
+    "serial_port": "COM3",
+    "baud_rate": 9600,
+    "model_path": "yolo11l.pt",
+    "confidence_threshold": 0.35,
+    "image_size": 960,
+    "use_tta": true,
+    "device": 0,
+    "confirmation_frames": 3,
+    "confirmation_window": 5,
+    "scan_window_seconds": 12,
+    "alert_cooldown_seconds": 20,
+    "pir_warmup_seconds": 15,
+    "ultrasonic_scan_seconds": 15,
+    "buzzer_duration_seconds": 4,
+    "require_ultrasonic_confirm": false,
+    "ultrasonic_confirm_max_cm": 200.0,
+    "output_dir": "output",
+    "event_images_dir": "output/event_images",
+    "event_log_file": "output/events.jsonl",
+    "enable_preprocessing": true,
+    "station_gps": {
+        "enabled": false,
+        "auto_save_last_fix": true,
+        "latitude": 0.0,
+        "longitude": 0.0,
+        "saved_at": null
+    },
+    "sms": {
+        "enabled": false,
+        "provider": "twilio",
+        "to_number": "",
+        "twilio_sid": "",
+        "twilio_token": "",
+        "twilio_from": "",
+        "fast2sms_api_key": "",
+        "webhook_url": ""
+    }
+}
