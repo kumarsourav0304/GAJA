@@ -7,6 +7,7 @@ import os
 import json
 import time
 import cv2
+from uuid import uuid4
 from datetime import datetime
  
  
@@ -14,6 +15,11 @@ class EventRecord:
     """A single detection event with all associated data."""
  
     def __init__(self, event_id, confirmation_rule="3_consecutive_frames"):
+        self.record_id = uuid4().hex
+        self.delivery_status = None
+        self.confirmed_track_ids = []
+        self.scene_confirmed = None
+        self.track_confirmed = None
         self.event_id = event_id
         self.timestamp = datetime.now().isoformat()
         self.ai_result = "not_confirmed"  # candidate / confirmed / not_confirmed
@@ -39,6 +45,11 @@ class EventRecord:
  
     def to_dict(self):
         return {
+            "record_id": self.record_id,
+            "delivery_status": self.delivery_status,
+            "confirmed_track_ids": self.confirmed_track_ids,
+            "scene_confirmed": self.scene_confirmed,
+            "track_confirmed": self.track_confirmed,
             "event_id": self.event_id,
             "timestamp": self.timestamp,
             "ai_result": self.ai_result,
@@ -94,7 +105,7 @@ class EventManager:
                    alert_sent=False, alert_acknowledged=False,
                    sms_sent=False, sms_status=None, sms_to=None,
                    trigger_source="pir", motion_to_confirm_ms=None,
-                   confirmation_frames=3, gps_source=None, gps_live_fix=None):
+                   confirmation_frames=3, gps_source=None, gps_live_fix=None, delivery_status=None):
         """Save a complete event record with image evidence."""
         rule = detection_info.get("confirmation_rule") or f"{confirmation_frames}_consecutive_frames"
         record = EventRecord(event_id, confirmation_rule=rule)
@@ -107,6 +118,12 @@ class EventManager:
         else:
             record.ai_result = "not_confirmed"
  
+        if detection_info.get("inconclusive"):
+            record.ai_result = "inconclusive"
+        record.delivery_status = delivery_status
+        record.confirmed_track_ids = detection_info.get("confirmed_track_ids") or []
+        record.scene_confirmed = detection_info.get("scene_confirmed")
+        record.track_confirmed = detection_info.get("track_confirmed")
         record.ai_class = "elephant" if detection_info.get('found') else None
         record.ai_confidence = float(detection_info.get('confidence', 0.0))
         record.alert_sent = bool(alert_sent)
@@ -134,11 +151,12 @@ class EventManager:
  
         # Save evidence image
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-        image_filename = f"event_{event_id}_{timestamp_str}.jpg"
+        image_filename = f"event_{event_id}_{timestamp_str}_{record.record_id[:8]}.jpg"
         image_path = os.path.join(self.event_images_dir, image_filename)
  
         if annotated_frame is not None:
-            cv2.imwrite(image_path, annotated_frame)
+            if not cv2.imwrite(image_path, annotated_frame):
+                raise IOError(f"Failed to save evidence: {image_path}")
             record.image_path = image_path
             print(f"[EVENT] Image saved: {image_path}")
  
@@ -150,6 +168,13 @@ class EventManager:
  
         return record
  
+    def save_delivery(self, record):
+        fields = {key: getattr(record, key) for key in (
+            "alert_sent", "alert_acknowledged", "delivery_status", "sms_status")}
+        with open(self.event_log_file, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"kind": "delivery", "record_id": record.record_id,
+                                     "fields": fields}) + "\n")
+
     def record_alert(self):
         """Mark that an alert was sent and update cooldown timer."""
         self._last_alert_time = time.time()

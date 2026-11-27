@@ -8,6 +8,7 @@
     "image_size": 960,
     "use_tta": true,
     "device": 0,
+    "confirmation_mode": "scene",
     "confirmation_frames": 3,
     "confirmation_window": 5,
     "scan_window_seconds": 12,

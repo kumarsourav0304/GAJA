@@ -166,6 +166,10 @@ state = {
 # Active trigger timers & simulation context
 runtime = {
     "scan_start_time": 0.0,
+    "last_motion": 0.0,
+    "incident_recorded": False,
+    "camera_gap": False,
+    "generation": 0,
     "is_scanning": False,
     "ultrasonic_until": 0.0,
     "buzzer_until": 0.0,
@@ -359,6 +363,7 @@ def load_events_history(limit=100):
     rel_log = runtime["settings"].get("event_log_file", "output/events.jsonl")
     log_file = os.path.join(PROJECT_ROOT, rel_log)
     events = []
+    deliveries = {}
     if os.path.exists(log_file):
         with open(log_file, "r", encoding="utf-8") as f:
             for line in f:
@@ -366,9 +371,15 @@ def load_events_history(limit=100):
                 if not line:
                     continue
                 try:
-                    events.append(normalize_event(json.loads(line)))
+                    row = json.loads(line)
+                    if row.get("kind") == "delivery":
+                        deliveries[row["record_id"]] = row["fields"]
+                    else:
+                        events.append(normalize_event(row))
                 except json.JSONDecodeError:
                     pass
+    for ev in events[-limit:]:
+        ev.update(deliveries.get(ev.get("record_id"), {}))
     return events[-limit:]
  
  
@@ -384,6 +395,56 @@ def compute_zone(dist_cm):
     return "safe"
  
  
+def dispatch_record(record, active_serial, sensor, gps_source):
+    """Dispatch only after the incident and evidence are on disk."""
+    command_sent = False
+    if active_serial and active_serial.is_connected:
+        sent_at = time.time()
+        command_sent = active_serial.send_command("ALERT")
+        if command_sent:
+            time.sleep(0.15)
+            record.alert_acknowledged = (active_serial.last_ack_time >= sent_at and
+                                         (active_serial.last_ack or "").startswith("ALERT acknowledged"))
+    sms = sms_notifier.get_public_status()
+    sms_expected = sms["enabled"] and sms["configured"]
+    record.alert_sent = command_sent
+    record.sms_status = "queued" if sms_expected else ("not_configured" if sms["enabled"] else "disabled")
+    record.delivery_status = "attempted" if (active_serial and active_serial.is_connected) or sms_expected else "unavailable"
+    event_mgr.save_delivery(record)
+    if command_sent or sms_expected:
+        event_mgr.record_alert()
+    if sms_expected:
+        threading.Thread(target=_dispatch_sms_async,
+                         args=(record.event_id, record.ai_confidence, sensor, gps_source),
+                         daemon=True).start()
+    return command_sent
+
+
+def finish_quiet_scan(now, sensor):
+    """Close one PIR encounter after the configured quiet interval."""
+    with state_lock:
+        window = runtime["settings"].get("scan_window_seconds", 12)
+        if not runtime["is_scanning"] or now < runtime["last_motion"] + window:
+            return
+        runtime["is_scanning"] = False
+        state["pipeline"]["is_scanning"] = False
+        state["pipeline"]["scan_remaining"] = 0.0
+        if runtime["incident_recorded"]:
+            return
+        evidence = dict(runtime["best_frame_info"] or {})
+        if runtime["camera_gap"]:
+            evidence["inconclusive"] = True
+        eid = runtime["current_event_id"]
+        source = runtime["trigger_source"]
+        image = runtime["best_annotated_frame"]
+    record = event_mgr.save_event(eid, evidence, sensor, image, trigger_source=source)
+    with state_lock:
+        state["stats"]["session_events"] += 1
+        state["stats"]["session_unconfirmed"] += 1
+        state["stats"]["total_logged"] += 1
+    socketio.emit("event_created", normalize_event(record.to_dict()))
+
+
 def build_placeholder_frame(title, subtitle):
     """Generate a clean diagnostic standby image when camera is unavailable."""
     img = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -403,15 +464,24 @@ def trigger_pir_investigation(event_id, source="pir", sim_distance_cm=None):
  
     with state_lock:
         already_scanning = runtime["is_scanning"]
-        runtime["current_event_id"] = int(event_id)
-        runtime["trigger_source"] = source
-        runtime["scan_start_time"] = now
+        if state["trigger_mode"] != "pir_triggered":
+            return None
+        if already_scanning and source != runtime["trigger_source"]:
+            return None
+        runtime["last_motion"] = now
         runtime["is_scanning"] = True
         runtime["ultrasonic_until"] = now + ultra_window
         if not already_scanning:
+            runtime["generation"] += 1
+            runtime["current_event_id"] = max(runtime["current_event_id"] + 1, int(event_id))
+            runtime["trigger_source"] = source
+            runtime["scan_start_time"] = now
+            runtime["incident_recorded"] = False
+            runtime["camera_gap"] = False
             runtime["best_frame_info"] = None
             runtime["best_annotated_frame"] = None
             runtime["pending_detector_reset"] = True
+        incident_id = runtime["current_event_id"]
         if source == "simulated_pir":
             runtime["sim_pir_until"] = now + 3.0
             runtime["sim_distance_cm"] = sim_distance_cm
@@ -425,7 +495,7 @@ def trigger_pir_investigation(event_id, source="pir", sim_distance_cm=None):
             state["sensor"]["pir_event_count"] = max(state["sensor"]["pir_event_count"], int(event_id))
             state["sensor"]["pir_active"] = True
  
-        state["pipeline"]["current_event_id"] = int(event_id)
+        state["pipeline"]["current_event_id"] = incident_id
         state["pipeline"]["trigger_source"] = source
         state["pipeline"]["is_scanning"] = True
         state["pipeline"]["scan_window"] = scan_window
@@ -435,7 +505,8 @@ def trigger_pir_investigation(event_id, source="pir", sim_distance_cm=None):
         state["pipeline"]["ultrasonic_remaining"] = float(ultra_window)
  
     verb = "extended" if already_scanning else "triggered"
-    add_log("PIR", f"Event #{event_id} ({source}) -> Camera AI ({scan_window}s) & Ultrasonic ({ultra_window}s) {verb}")
+    add_log("PIR", f"Event #{incident_id} ({source}) -> Camera AI ({scan_window}s) & Ultrasonic ({ultra_window}s) {verb}")
+    return incident_id
  
  
 def build_snapshot_payload():
@@ -509,12 +580,13 @@ def api_control_mode():
         return jsonify({"ok": False, "error": "Invalid mode"}), 400
  
     with state_lock:
+        if mode != state["trigger_mode"]:
+            runtime["generation"] += 1
+            runtime["pending_detector_reset"] = True
         state["trigger_mode"] = mode
         if mode == "continuous":
             runtime["is_scanning"] = False
             state["pipeline"]["is_scanning"] = False
-        if detector:
-            detector.reset()
  
     add_log("SYS", f"Switched operating mode to {mode.upper()}")
     return jsonify({"ok": True, "mode": mode})
@@ -534,8 +606,10 @@ def api_simulate_pir():
         runtime["sim_event_counter"] += 1
         next_id = max(runtime["current_event_id"], state["sensor"]["pir_event_count"], 100) + 1
  
-    trigger_pir_investigation(next_id, source="simulated_pir", sim_distance_cm=dist)
-    return jsonify({"ok": True, "event_id": next_id})
+    eid = trigger_pir_investigation(next_id, source="simulated_pir", sim_distance_cm=dist)
+    if eid is None:
+        return jsonify({"ok": False, "error": "Simulation requires PIR mode and an idle hardware scan"}), 409
+    return jsonify({"ok": True, "event_id": eid})
  
  
 @app.route("/api/control/silence", methods=["POST"])
@@ -844,6 +918,8 @@ def api_camera_reconnect():
         camera.camera_index = int(data["camera_index"])
     if camera and camera.reconnect():
         with state_lock:
+            runtime["pending_detector_reset"] = True
+            runtime["generation"] += 1
             state["camera"]["connected"] = True
             state["camera"]["width"] = camera.width
             state["camera"]["height"] = camera.height
@@ -937,6 +1013,7 @@ def detection_loop(settings, use_arduino):
         image_size=settings.get("image_size", 640),
         confirmation_frames=settings.get("confirmation_frames", 3),
         confirmation_window=settings.get("confirmation_window", 5),
+        confirmation_mode=settings.get("confirmation_mode", "scene"),
         enable_preprocessing=settings.get("enable_preprocessing", True),
         use_tta=settings.get("use_tta", False)
     )
@@ -975,14 +1052,56 @@ def detection_loop(settings, use_arduino):
     last_emit = 0.0
     last_reconnect_attempt = 0.0
     last_serial_retry = time.time()
+    continuous_last_seen = None
+    awaiting_proximity = None
  
     while True:
         now = time.time()
  
+        # Read latest Arduino telemetry (if connected) or background-retry if enabled
+        with serial_lock:
+            active_serial = serial_reader
+        if active_serial and active_serial.is_connected:
+            sensor_data = active_serial.get_latest()
+            if not sensor_data.received_epoch or now - sensor_data.received_epoch > 2.0:
+                sensor_data = None
+        else:
+            sensor_data = None
+            with state_lock:
+                should_retry_serial = runtime["serial_auto_retry"] and not runtime["serial_retry_in_progress"]
+                retry_port = state["arduino"]["port"]
+                retry_baud = state["arduino"]["baud_rate"]
+            if should_retry_serial and (now - last_serial_retry) >= 5.0:
+                last_serial_retry = now
+                if any(p["device"] == retry_port for p in list_serial_ports()):
+                    with state_lock:
+                        runtime["serial_retry_in_progress"] = True
+                    threading.Thread(
+                        target=_background_serial_retry,
+                        args=(retry_port, retry_baud),
+                        daemon=True
+                    ).start()
+
         # Read camera frame (with auto-recovery check if lost)
         frame = camera.read_frame() if camera else None
+        now = time.time()
+        if sensor_data and now - sensor_data.received_epoch > 2.0:
+            sensor_data = None
+        if sensor_data and sensor_data.pir_active:
+            with state_lock:
+                start_hardware = not runtime["is_scanning"] and state["trigger_mode"] == "pir_triggered"
+            if start_hardware:
+                trigger_pir_investigation(sensor_data.event_id)
+        with state_lock:
+            if runtime["is_scanning"] and runtime["trigger_source"] == "pir" and sensor_data and sensor_data.pir_active:
+                runtime["last_motion"] = max(runtime["last_motion"], sensor_data.received_epoch)
+            if frame is None and runtime["is_scanning"]:
+                runtime["camera_gap"] = True
+        finish_quiet_scan(now, sensor_data)
         if frame is None:
             with state_lock:
+                if state["camera"]["connected"]:
+                    detector.reset()
                 state["camera"]["connected"] = False
                 state["camera"]["dropped_frames"] = camera.dropped_frames if camera else 0
                 state["camera"]["error"] = "Camera frame unavailable"
@@ -1011,30 +1130,6 @@ def detection_loop(settings, use_arduino):
         frame_count += 1
         fps_count += 1
  
-        # Read latest Arduino telemetry (if connected) or background-retry if enabled
-        with serial_lock:
-            active_serial = serial_reader
-        if active_serial and active_serial.is_connected:
-            sensor_data = active_serial.get_latest()
-            if not sensor_data.received_epoch or now - sensor_data.received_epoch > 2.0:
-                sensor_data = None
-        else:
-            sensor_data = None
-            with state_lock:
-                should_retry_serial = runtime["serial_auto_retry"] and not runtime["serial_retry_in_progress"]
-                retry_port = state["arduino"]["port"]
-                retry_baud = state["arduino"]["baud_rate"]
-            if should_retry_serial and (now - last_serial_retry) >= 5.0:
-                last_serial_retry = now
-                if any(p["device"] == retry_port for p in list_serial_ports()):
-                    with state_lock:
-                        runtime["serial_retry_in_progress"] = True
-                    threading.Thread(
-                        target=_background_serial_retry,
-                        args=(retry_port, retry_baud),
-                        daemon=True
-                    ).start()
- 
         # Apply any pending detector reset cleanly on this thread
         with state_lock:
             if runtime["pending_detector_reset"] and detector:
@@ -1042,11 +1137,8 @@ def detection_loop(settings, use_arduino):
                 do_reset = True
             else:
                 do_reset = False
-        if do_reset:
-            detector.reset()
  
-        # Determine effective sensor snapshot (hardware vs simulated test)
-        with state_lock:
+            # Snapshot the incident and its reset request together.
             mode = state["trigger_mode"]
             is_scanning = runtime["is_scanning"]
             scan_start = runtime["scan_start_time"]
@@ -1057,6 +1149,15 @@ def detection_loop(settings, use_arduino):
             sim_pir_active = now < runtime["sim_pir_until"]
             sim_dist = runtime["sim_distance_cm"]
  
+            generation = runtime["generation"]
+            trig_src = runtime["trigger_source"] if is_scanning else "continuous"
+            incident_id = runtime["current_event_id"]
+            last_motion = runtime["last_motion"]
+        if do_reset:
+            detector.reset()
+            continuous_last_seen = None
+            awaiting_proximity = None
+
         ultrasonic_active = now < ultra_until
         buzzer_active = now < buzzer_until
         cooldown_rem = event_mgr.cooldown_remaining()
@@ -1069,7 +1170,7 @@ def detection_loop(settings, use_arduino):
         eff_lat = gps_info["latitude"]
         eff_lon = gps_info["longitude"]
  
-        if sensor_data:
+        if sensor_data and trig_src != "simulated_pir":
             eff_pir = sensor_data.pir_active
             eff_dist = sensor_data.distance_cm
             eff_zone = sensor_data.zone
@@ -1077,11 +1178,11 @@ def detection_loop(settings, use_arduino):
             ultrasonic_active = ultrasonic_active or sensor_data.scan_active or sensor_data.pir_active
             is_simulated = False
         else:
-            eff_pir = sim_pir_active
-            eff_dist = sim_dist if (ultrasonic_active and sim_dist is not None) else -1.0
+            eff_pir = trig_src == "simulated_pir" and sim_pir_active
+            eff_dist = sim_dist if (trig_src == "simulated_pir" and ultrasonic_active and sim_dist is not None) else -1.0
             eff_zone = compute_zone(eff_dist)
             eff_raw = ""
-            is_simulated = sim_pir_active or (ultrasonic_active and sim_dist is not None)
+            is_simulated = trig_src == "simulated_pir"
  
         # Build SensorData for event recording
         eff_sensor_obj = SensorData()
@@ -1105,7 +1206,11 @@ def detection_loop(settings, use_arduino):
  
         detection = None
         if should_detect:
-            detection = detector.detect(frame)
+            detection = detector.detect(frame, frame_id=frame_count)
+            now = time.time()
+            with state_lock:
+                if runtime["generation"] != generation:
+                    continue
             display_frame = detection["annotated_frame"]
             quality = detection["quality"]
             enhancements = detection["enhancements"]
@@ -1115,13 +1220,9 @@ def detection_loop(settings, use_arduino):
                 with state_lock:
                     best = runtime["best_frame_info"]
                     if best is None or detection["confidence"] >= best["confidence"]:
-                        runtime["best_frame_info"] = {
-                            "found": detection["found"],
-                            "confirmed": detection["confirmed"],
-                            "confidence": detection["confidence"],
-                            "consecutive": detection["consecutive"],
-                            "confirmation_rule": detection.get("confirmation_rule"),
-                        }
+                        runtime["best_frame_info"] = {key: detection.get(key) for key in (
+                            "found", "confirmed", "confidence", "consecutive", "confirmation_rule",
+                            "scene_confirmed", "track_confirmed", "confirmed_track_ids")}
                         runtime["best_annotated_frame"] = display_frame.copy()
  
             # Check confirmed elephant detection (+ optional ultrasonic proximity gate)
@@ -1129,59 +1230,48 @@ def detection_loop(settings, use_arduino):
             ultra_max = float(runtime["settings"].get("ultrasonic_confirm_max_cm", 200.0))
             ultra_gate_ok = (not req_ultra) or (0 < eff_dist <= ultra_max)
  
-            if detection["confirmed"] and ultra_gate_ok and event_mgr.can_alert():
-                eid = runtime["current_event_id"] if is_scanning else (
-                    max(runtime["current_event_id"], state["stats"]["total_logged"]) + 1
-                )
-                runtime["current_event_id"] = eid
+            if mode == "continuous" and continuous_last_seen is not None:
+                if now - continuous_last_seen >= scan_window:
+                    continuous_last_seen = None
+                    awaiting_proximity = None
+                elif detection["found"]:
+                    continuous_last_seen = now
+            with state_lock:
+                if runtime["generation"] != generation:
+                    continue
+                new_incident = not runtime["incident_recorded"] if is_scanning else continuous_last_seen is None
+                if detection["confirmed"] and new_incident:
+                    eid = incident_id if is_scanning else incident_id + 1
+                    if is_scanning:
+                        runtime["incident_recorded"] = True
+                    else:
+                        runtime["current_event_id"] = eid
+                        continuous_last_seen = now
+            if detection["confirmed"] and new_incident:
                 m2c_ms = int((now - scan_start) * 1000) if is_scanning else None
-                trig_src = runtime["trigger_source"] if is_scanning else "continuous"
- 
-                ack_ok = False
-                command_sent = False
-                if trig_src != "simulated_pir" and active_serial and active_serial.is_connected:
-                    t_cmd = time.time()
-                    command_sent = active_serial.send_command("ALERT")
-                    if command_sent:
-                        time.sleep(0.15)
-                        ack_ok = active_serial.last_ack_time >= t_cmd
- 
-                sms_status_info = sms_notifier.get_public_status()
-                sms_expected = (trig_src != "simulated_pir" and sms_status_info["enabled"]
-                                and sms_status_info["configured"])
-                sms_state_str = "queued" if sms_expected else (
-                    "not_configured" if sms_status_info["enabled"] else "disabled"
-                )
-                if sms_notifier.enabled and trig_src != "simulated_pir":
-                    threading.Thread(
-                        target=_dispatch_sms_async,
-                        args=(eid, detection["confidence"], eff_sensor_obj, eff_gps_source),
-                        daemon=True,
-                    ).start()
- 
-                dur = runtime["settings"].get("buzzer_duration_seconds", 4)
+                reason = None
+                if trig_src == "simulated_pir":
+                    reason = "simulation"
+                elif not ultra_gate_ok:
+                    reason = "proximity_gate"
+                elif not event_mgr.can_alert():
+                    reason = "cooldown"
+
+                # Commit the observation before touching serial or starting a provider request.
                 record = event_mgr.save_event(
-                    eid,
-                    detection,
-                    eff_sensor_obj,
-                    display_frame,
-                    alert_sent=command_sent,
-                    alert_acknowledged=ack_ok,
-                    sms_sent=False,
-                    sms_status=sms_state_str,
-                    sms_to=sms_status_info["to_number"] if sms_expected else None,
-                    trigger_source=trig_src,
-                    motion_to_confirm_ms=m2c_ms,
-                    confirmation_frames=detector.confirmation_frames,
-                    gps_source=eff_gps_source,
-                    gps_live_fix=eff_gps_live,
-                )
-                event_mgr.record_alert()
- 
+                    eid, detection, eff_sensor_obj, display_frame, trigger_source=trig_src,
+                    delivery_status=reason or "pending", motion_to_confirm_ms=m2c_ms,
+                    gps_source=eff_gps_source, gps_live_fix=eff_gps_live)
+                command_sent = False
+                if reason is None:
+                    command_sent = dispatch_record(record, active_serial, eff_sensor_obj, eff_gps_source)
+                elif reason == "proximity_gate":
+                    awaiting_proximity = record
+                dur = runtime["settings"].get("buzzer_duration_seconds", 4)
                 alert_ts = datetime.now().strftime("%H:%M:%S")
                 with state_lock:
-                    runtime["is_scanning"] = False
-                    runtime["buzzer_until"] = now + dur if command_sent else 0.0
+                    if command_sent:
+                        runtime["buzzer_until"] = now + dur
                     runtime["alert_banner_until"] = now + max(6.0, float(dur))
                     runtime["pipeline_last_m2c"] = m2c_ms
                     state["pipeline"]["last_motion_to_confirm_ms"] = m2c_ms
@@ -1190,43 +1280,21 @@ def detection_loop(settings, use_arduino):
                     state["stats"]["total_logged"] += 1
                     state["stats"]["last_alert_time"] = alert_ts
  
-                buzzer_active = command_sent
+                buzzer_active = buzzer_active or command_sent
                 add_log("ALERT", f"ELEPHANT CONFIRMED (Event #{eid}, conf {detection['confidence']:.2f}, "
-                                 f"trigger={trig_src}, buzzer {dur}s)")
+                                 f"trigger={trig_src}, delivery={record.delivery_status})")
                 socketio.emit("alert", normalize_event(record.to_dict()))
-                is_scanning = False
- 
-            # Check if PIR scan window expired without confirmation
-            elif is_scanning and (now - scan_start) > scan_window:
-                with state_lock:
-                    best = runtime["best_frame_info"] or {
-                        "found": False, "confirmed": False, "confidence": 0.0, "consecutive": 0
-                    }
-                    best_img = runtime["best_annotated_frame"] if runtime["best_annotated_frame"] is not None else frame
-                    eid = runtime["current_event_id"]
-                    trig_src = runtime["trigger_source"]
-                    runtime["is_scanning"] = False
- 
-                record = event_mgr.save_event(
-                    eid,
-                    best,
-                    eff_sensor_obj,
-                    best_img,
-                    alert_sent=False,
-                    alert_acknowledged=False,
-                    trigger_source=trig_src,
-                    confirmation_frames=detector.confirmation_frames,
-                    gps_source=eff_gps_source,
-                    gps_live_fix=eff_gps_live,
-                )
-                with state_lock:
-                    state["stats"]["session_events"] += 1
-                    state["stats"]["session_unconfirmed"] += 1
-                    state["stats"]["total_logged"] += 1
- 
-                add_log("SCAN", f"Event #{eid} scan window ended ({record.ai_result}, max conf {record.ai_confidence:.2f})")
-                detector.reset()
-                is_scanning = False
+            elif awaiting_proximity is not None and detection["confirmed"] and ultra_gate_ok:
+                if event_mgr.can_alert():
+                    sent = dispatch_record(awaiting_proximity, active_serial, eff_sensor_obj, eff_gps_source)
+                    if sent:
+                        with state_lock:
+                            runtime["buzzer_until"] = now + runtime["settings"].get("buzzer_duration_seconds", 4)
+                else:
+                    awaiting_proximity.delivery_status = "cooldown"
+                    event_mgr.save_delivery(awaiting_proximity)
+                socketio.emit("event_updated", normalize_event(awaiting_proximity.to_dict()))
+                awaiting_proximity = None
         else:
             # Standby mode: camera streams cleanly, lightweight quality check every 5th frame
             display_frame = frame.copy()
@@ -1281,7 +1349,7 @@ def detection_loop(settings, use_arduino):
                 state["camera"]["fps"] = fps_val
  
         # Update shared state snapshot
-        scan_rem = max(0.0, round(scan_window - (now - scan_start), 1)) if is_scanning else 0.0
+        scan_rem = max(0.0, round(scan_window - (now - last_motion), 1)) if is_scanning else 0.0
         ultra_rem = max(0.0, round(ultra_until - now, 1)) if ultrasonic_active else 0.0
         buzz_rem = max(0.0, round(buzzer_until - now, 1)) if buzzer_active else 0.0
  
@@ -1296,6 +1364,8 @@ def detection_loop(settings, use_arduino):
             state["ai"]["inference_ms"] = detection["inference_ms"] if detection else 0.0
             state["ai"]["confidence"] = round(detection["confidence"], 3) if detection else 0.0
             state["ai"]["consecutive"] = detection["consecutive"] if detection else 0
+            state["ai"]["confirmation_mode"] = detector.confirmation_mode
+            state["ai"]["confirmed_track_ids"] = detection["confirmed_track_ids"] if detection else []
             state["ai"]["confirmed"] = bool(detection["confirmed"]) if detection else False
             state["ai"]["other_detections"] = detection["other_detections"] if detection else []
  

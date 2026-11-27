@@ -973,6 +973,12 @@ if (typeof io !== 'undefined') {
   socket = io();
   socket.on('status_update', handleStatusUpdate);
   socket.on('alert', handleNewAlert);
+  socket.on('event_updated', ev => {
+    const index = allEvents.findIndex(existing => existing.record_id === ev.record_id);
+    if (index >= 0) allEvents[index] = ev;
+    renderAuditTable();
+  });
+  socket.on('event_created', ev => { allEvents.push(ev); renderAuditTable(); });
 }
 setInterval(() => {
   if (!socket || !socket.connected) {
@@ -1055,7 +1061,7 @@ function handleStatusUpdate(d) {
   if (d.pipeline.is_scanning && d.pipeline.scan_window > 0) {
     const pct = Math.min(100, ((d.pipeline.scan_window - d.pipeline.scan_remaining) / d.pipeline.scan_window) * 100);
     scanFill.style.width = pct.toFixed(1) + '%';
-    scanTop.textContent = `AI SCAN WINDOW: ${d.pipeline.scan_remaining.toFixed(1)}s`;
+    scanTop.textContent = `Scan closes after ${d.pipeline.scan_remaining.toFixed(1)}s without motion`;
     scanTop.style.color = '#fbbf24';
   } else if (d.trigger_mode === 'continuous') {
     scanFill.style.width = '100%';
@@ -1460,7 +1466,8 @@ function renderAuditTable() {
     const gps = ev.gps_valid
       ? `${Number(ev.station_latitude).toFixed(4)}, ${Number(ev.station_longitude).toFixed(4)}${ev.gps_source === 'saved_station' ? ' (Saved)' : ''}`
       : 'No Fix';
-    const alertTxt = ev.alert_sent ? (ev.alert_acknowledged ? 'SENT + ACK' : 'SENT') : '--';
+    const reason = {cooldown:'Cooldown', simulation:'Simulation', proximity_gate:'Proximity gate', pending:'Pending', unavailable:'Unavailable'}[ev.delivery_status];
+    const alertTxt = ev.alert_sent ? (ev.alert_acknowledged ? 'SENT + ACK' : 'SENT') : (reason || '--');
     const thumbHtml = ev.image_url ? `<img class="thumb" src="${ev.image_url}" alt="Snapshot">` : '<div class="thumb"></div>';
     return `<tr onclick="openEvidenceModal(${idx})">
       <td>${thumbHtml}</td>
@@ -1494,6 +1501,8 @@ function showEventInModal(ev) {
     ['AI Result', (ev.ai_result || '--').toUpperCase()],
     ['Confidence', `${((ev.ai_confidence || 0) * 100).toFixed(1)}%`],
     ['Confirmation Rule', ev.confirmation_rule || '3_consecutive_frames'],
+    ['Confirmed track IDs', (ev.confirmed_track_ids || []).join(', ') || '--'],
+    ['Delivery', ev.delivery_status || '--'],
     ['Trigger Source', ev.trigger_source || 'pir'],
     ['PIR State', ev.pir_active ? 'MOTION HIGH' : 'Low / Idle'],
     ['Nearby Object (HC-SR04)', ev.nearby_object_distance_cm > 0 ? `${ev.nearby_object_distance_cm} cm (${ev.distance_zone})` : 'No echo'],

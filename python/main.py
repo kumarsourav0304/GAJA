@@ -15,6 +15,7 @@ import json
 import time
 import cv2
 import argparse
+from queue import SimpleQueue
  
 # Add parent directory for imports
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -102,7 +103,11 @@ def main():
         device=device,
         confidence=confidence,
         image_size=image_size,
-        confirmation_frames=confirmation_frames
+        confirmation_frames=confirmation_frames,
+        confirmation_window=settings.get("confirmation_window", 5),
+        confirmation_mode=settings.get("confirmation_mode", "scene"),
+        use_tta=settings.get("use_tta", False),
+        enable_preprocessing=settings.get("enable_preprocessing", True),
     )
     detector.load_model()
  
@@ -116,8 +121,10 @@ def main():
  
     # 4. Arduino Serial (optional)
     serial_reader = None
+    motion = SimpleQueue()
     if not args.no_arduino:
         serial_reader = SerialReader(port=serial_port, baud_rate=baud_rate)
+        serial_reader.on_new_event = motion.put
         if not serial_reader.start():
             print("\n[WARNING] Arduino not connected. Continuing without serial.")
             print("          Use --no-arduino to suppress this warning.\n")
@@ -130,80 +137,75 @@ def main():
     frame_count = 0
     fps_start = time.time()
  
-    # Callback for new PIR events
-    if serial_reader:
-        def on_pir_event(event_id):
-            nonlocal current_event_id, scan_start_time, is_scanning
-            current_event_id = event_id
-            scan_start_time = time.time()
-            is_scanning = True
-            detector.reset()
-            print(f"\n[MAIN] *** PIR MOTION EVENT #{event_id} *** Starting AI scan...")
- 
-        serial_reader.on_new_event = on_pir_event
- 
+    continuous = args.demo or args.no_arduino
+    recorded = False
+    camera_gap = False
+    last_seen = None
+    source = "pir"
+
     print("\n[MAIN] System ready. Press 'q' to quit.\n")
  
     try:
         while True:
             frame = camera.read_frame()
+            now = time.time()
+            sensor_data = serial_reader.get_latest() if serial_reader and serial_reader.is_connected else None
+            if sensor_data and now - sensor_data.received_epoch > 2:
+                sensor_data = None
+            while not motion.empty():
+                event_id = motion.get()
+                if continuous:
+                    continue
+                if not is_scanning:
+                    current_event_id = max(event_id, current_event_id + 1)
+                    is_scanning, recorded, camera_gap = True, False, False
+                    source = "pir"
+                    detector.reset()
+                scan_start_time = now
+            if is_scanning and sensor_data and sensor_data.pir_active:
+                scan_start_time = max(scan_start_time, sensor_data.received_epoch)
+            if frame is None:
+                camera_gap = True
+                detector.reset()
+            if is_scanning and now - scan_start_time >= scan_window:
+                if not recorded:
+                    event_mgr.save_event(current_event_id, {"inconclusive": camera_gap},
+                                         sensor_data, None, trigger_source=source)
+                is_scanning = False
             if frame is None:
                 time.sleep(0.05)
                 continue
- 
+
             frame_count += 1
-            sensor_data = serial_reader.get_latest() if serial_reader else None
- 
-            # ── Decide whether to run AI ──
-            should_detect = False
- 
-            if args.demo:
-                # Demo mode: always detect
-                should_detect = True
-            elif args.no_arduino:
-                # No Arduino: always detect (simulates continuous monitoring)
-                should_detect = True
-            elif is_scanning:
-                # PIR triggered: detect within scan window
-                elapsed = time.time() - scan_start_time
-                if elapsed <= scan_window:
-                    should_detect = True
-                else:
-                    # Scan window expired
-                    if not detector.is_confirmed:
-                        print(f"[MAIN] Scan window expired for event #{current_event_id}: "
-                              f"not confirmed")
-                        # Save unconfirmed event
-                        detection_info = {
-                            'found': False, 'confirmed': False,
-                            'confidence': 0.0, 'boxes': [],
-                            'annotated_frame': frame, 'consecutive': 0
-                        }
-                        event_mgr.save_event(current_event_id, detection_info,
-                                           sensor_data, frame)
-                    is_scanning = False
-                    detector.reset()
- 
-            # ── Run detection ──
+            should_detect = continuous or is_scanning
             if should_detect:
-                detection = detector.detect(frame)
-                display_frame = detection['annotated_frame']
- 
-                # Handle confirmed elephant detection
-                if detection['confirmed'] and event_mgr.can_alert():
-                    eid = current_event_id if current_event_id >= 0 else frame_count
-                    event_mgr.save_event(eid, detection, sensor_data,
-                                       detection['annotated_frame'])
-                    event_mgr.record_alert()
- 
-                    # Send ALERT to Arduino
-                    if serial_reader:
-                        serial_reader.send_command("ALERT")
- 
-                    is_scanning = False
+                detection = detector.detect(frame, frame_id=frame_count)
+                display_frame = detection["annotated_frame"]
+                if continuous:
+                    if last_seen is not None and now - last_seen >= scan_window:
+                        recorded = False
+                    if detection["found"]:
+                        last_seen = now
+                if detection["confirmed"] and not recorded:
+                    if continuous:
+                        current_event_id += 1
+                    allowed = event_mgr.can_alert()
+                    reason = "pending" if allowed else "cooldown"
+                    if source == "manual":
+                        reason = "simulation"
+                    record = event_mgr.save_event(current_event_id, detection, sensor_data, display_frame,
+                                                  trigger_source="continuous" if continuous else source,
+                                                  delivery_status=reason)
+                    recorded = True
+                    if reason == "pending":
+                        record.alert_sent = bool(serial_reader and serial_reader.send_command("ALERT"))
+                        record.delivery_status = "attempted" if serial_reader else "unavailable"
+                        event_mgr.save_delivery(record)
+                        if record.alert_sent:
+                            event_mgr.record_alert()
             else:
                 display_frame = frame.copy()
- 
+
             # ── Build status display ──
             # FPS counter
             if frame_count % 30 == 0:
@@ -252,7 +254,9 @@ def main():
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'):
                 break
-            elif key == ord('d'):
+            elif key == ord('d') and not continuous and not is_scanning:
+                source = "manual"
+                recorded, camera_gap = False, False
                 # Manual demo trigger
                 current_event_id += 1
                 scan_start_time = time.time()

@@ -5,14 +5,15 @@ optional TTA, clean bounding-box rendering, and sliding-window confirmation.
 """
  
 import os
+import hashlib
 import threading
 import time
-from collections import deque
  
 import cv2
 import numpy as np
 from ultralytics import YOLO
  
+from elephant_tracking import ElephantTracks
 from frame_preprocessor import FramePreprocessor
  
  
@@ -25,7 +26,7 @@ class ElephantDetector:
  
     def __init__(self, model_path="yolo11l.pt", device=0, confidence=0.30,
                  image_size=960, confirmation_frames=3, confirmation_window=5,
-                 enable_preprocessing=True, use_tta=True):
+                 enable_preprocessing=True, use_tta=True, confirmation_mode="scene"):
         self.model_path = model_path
         self.device = device
         self.confidence = confidence
@@ -38,15 +39,18 @@ class ElephantDetector:
         # Preprocessor for night/blurry fallback
         self.preprocessor = FramePreprocessor()
         self.enhancements_applied = []
-        self._fallback_counter = 0
+        self._last_capture_digest = None
  
         # Sliding-window confirmation state
-        self._history = deque(maxlen=self.confirmation_window)
+        if confirmation_mode not in {"scene", "track"}:
+            raise ValueError("confirmation_mode must be scene or track")
+        self.confirmation_mode = confirmation_mode
+        self.tracks = ElephantTracks(self.confirmation_window)
         self.consecutive_detections = 0
         self.is_confirmed = False
         self.last_detection = None
         self.model = None
-        self._model_lock = threading.Lock()
+        self._model_lock = threading.RLock()
  
         # Hardware / performance telemetry
         self.cuda_available = False
@@ -98,15 +102,16 @@ class ElephantDetector:
  
     def switch_model(self, new_model_path):
         """Hot-swap the YOLO model cleanly."""
-        previous_path = self.model_path
-        self.model_path = new_model_path
-        try:
-            self.load_model()
-        except Exception:
-            self.model_path = previous_path
-            raise
-        self.reset()
- 
+        with self._model_lock:
+            previous_path = self.model_path
+            self.model_path = new_model_path
+            try:
+                self.load_model()
+            except Exception:
+                self.model_path = previous_path
+                raise
+            self.reset()
+
     def update_confirmation_rules(self, confirmation_frames=None, confirmation_window=None):
         """Update sliding-window confirmation thresholds cleanly."""
         if confirmation_frames is not None:
@@ -115,8 +120,7 @@ class ElephantDetector:
             self.confirmation_window = max(self.confirmation_frames, int(confirmation_window))
         else:
             self.confirmation_window = max(self.confirmation_frames, self.confirmation_window)
-        old = list(self._history)
-        self._history = deque(old[-self.confirmation_window:], maxlen=self.confirmation_window)
+
  
     def inspect_quality(self, frame):
         """Measure optical frame quality without running YOLO inference."""
@@ -144,18 +148,24 @@ class ElephantDetector:
         other_detections.sort(key=lambda x: x["conf"], reverse=True)
         return elephant_boxes, best_conf, other_detections[:5]
  
-    def _draw_annotations(self, frame, elephant_boxes, confirmed):
+    def _draw_annotations(self, frame, elephant_boxes, confirmed, labels, confirmed_ids):
         """Draw crisp vector-style bounding boxes only for elephant detections."""
         annotated = frame.copy()
         if not elephant_boxes:
             return annotated
  
-        box_color = (68, 68, 239) if confirmed else (16, 185, 129)  # BGR crimson or emerald
-        for coords, conf in elephant_boxes:
+        for index, (coords, conf) in enumerate(elephant_boxes):
+            if conf < self.confidence and index not in labels:
+                continue
+            box_confirmed = confirmed and conf >= self.confidence
+            if self.confirmation_mode == "track":
+                box_confirmed = box_confirmed and labels.get(index) in confirmed_ids
+            box_color = (68, 68, 239) if box_confirmed else (16, 185, 129)
             x1, y1, x2, y2 = [int(v) for v in coords]
             cv2.rectangle(annotated, (x1, y1), (x2, y2), box_color, 2, cv2.LINE_AA)
  
-            label = f"ELEPHANT {conf * 100:.0f}%"
+            identity = f" #{labels[index]}" if index in labels else ""
+            label = f"ELEPHANT{identity} {conf * 100:.0f}%"
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
             ly1 = max(0, y1 - th - 10)
             cv2.rectangle(annotated, (x1, ly1), (x1 + tw + 12, ly1 + th + 10), box_color, -1)
@@ -163,10 +173,13 @@ class ElephantDetector:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
         return annotated
  
-    def detect(self, frame):
+    def detect(self, frame, frame_id=None):
         """Run detection on a frame (raw first, enhanced fallback if dark/blurry & missed)."""
         with self._model_lock:
-            model = self.model
+            return self._detect_frame(frame, frame_id)
+
+    def _detect_frame(self, frame, frame_id):
+        model = self.model
         if model is None:
             raise RuntimeError("Model not loaded. Call load_model() first.")
  
@@ -179,52 +192,54 @@ class ElephantDetector:
             frame,
             device=self.device,
             imgsz=self.image_size,
-            conf=self.confidence,
+            conf=min(0.1, self.confidence),
             augment=self.use_tta,
             verbose=False
         )
         elephant_boxes, best_conf, other_detections = self._extract_detections(results[0])
  
         # Evaluate each missed dark or blurry frame before casting its vote.
-        if not elephant_boxes and self.enable_preprocessing and (metrics["is_dark"] or metrics["is_blurry"]):
-            self._fallback_counter += 1
+        if best_conf < self.confidence and self.enable_preprocessing and (metrics["is_dark"] or metrics["is_blurry"]):
             enhanced_frame, applied = self.preprocessor.process(frame)
             if applied:
                 res2 = model.predict(
                     enhanced_frame,
                     device=self.device,
                     imgsz=self.image_size,
-                    conf=self.confidence,
+                    conf=min(0.1, self.confidence),
                     augment=self.use_tta,
                     verbose=False
                 )
                 enh_boxes, enh_conf, enh_others = self._extract_detections(res2[0])
                 self.enhancements_applied = applied
-                if enh_boxes:
+                if enh_conf > best_conf:
                     elephant_boxes = enh_boxes
                     best_conf = enh_conf
                 if enh_others and not other_detections:
                     other_detections = enh_others
+ 
+        # A stalled capture backend can hand us identical pixels under new read numbers.
+        digest = hashlib.blake2b(memoryview(np.ascontiguousarray(frame)), digest_size=16).digest()
+        repeated = digest == self._last_capture_digest
+        self._last_capture_digest = digest
+        if repeated:
+            labels, confirmed_ids, track_hits, scene_hits = {}, [], 0, 0
         else:
-            self._fallback_counter = 0
- 
-        self.last_inference_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        elephant_found = len(elephant_boxes) > 0
- 
-        # Update sliding-window confirmation (M of N frames)
-        self._history.append(1 if elephant_found else 0)
-        hits = sum(self._history)
+            labels, confirmed_ids, track_hits, scene_hits = self.tracks.update(
+                elephant_boxes, frame.shape, frame_id, self.confidence,
+                self.confirmation_frames, self.confirmation_window)
+        scene_confirmed = scene_hits >= self.confirmation_frames
+        use_tracks = self.confirmation_mode == "track"
+        hits = track_hits if use_tracks else scene_hits
         self.consecutive_detections = hits
- 
-        was_confirmed = self.is_confirmed
-        self.is_confirmed = hits >= self.confirmation_frames
- 
-        if self.is_confirmed and not was_confirmed:
-            print(f"[DETECTOR] *** ELEPHANT CONFIRMED *** "
-                  f"({hits}/{len(self._history)} recent frames, best conf: {best_conf:.2f})")
- 
-        annotated = self._draw_annotations(frame, elephant_boxes, self.is_confirmed)
- 
+        self.is_confirmed = bool(confirmed_ids) if use_tracks else scene_confirmed
+        elephant_found = best_conf >= self.confidence
+        annotated = self._draw_annotations(frame, elephant_boxes, self.is_confirmed, labels, confirmed_ids)
+        if use_tracks and confirmed_ids:
+            best_conf = max(score for i, (_, score) in enumerate(elephant_boxes)
+                            if labels.get(i) in confirmed_ids)
+
+        self.last_inference_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         detection_info = {
             'found': elephant_found,
             'confirmed': self.is_confirmed and elephant_found,
@@ -235,7 +250,11 @@ class ElephantDetector:
             'consecutive': hits,
             'window_hits': hits,
             'window_size': self.confirmation_window,
-            'confirmation_rule': f"{self.confirmation_frames}_of_{self.confirmation_window}_frames",
+            'confirmation_rule': f"{self.confirmation_mode}_{self.confirmation_frames}_of_{self.confirmation_window}",
+            'scene_confirmed': scene_confirmed,
+            'track_confirmed': bool(confirmed_ids),
+            'confirmed_track_ids': confirmed_ids,
+            'track_ids': [labels.get(i) for i in range(len(elephant_boxes))],
             'inference_ms': self.last_inference_ms,
             'quality': dict(metrics),
             'enhancements': list(self.enhancements_applied),
@@ -248,9 +267,9 @@ class ElephantDetector:
  
     def reset(self):
         """Reset confirmation state for a new event."""
-        self._history.clear()
+        self.tracks.reset()
         self.consecutive_detections = 0
-        self._fallback_counter = 0
+        self._last_capture_digest = None
         self.is_confirmed = False
         self.last_detection = None
  
